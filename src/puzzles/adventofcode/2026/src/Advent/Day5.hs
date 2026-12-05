@@ -1,6 +1,7 @@
 {-# OPTIONS_GHC -Wall #-}
 
 {-# LANGUAGE DerivingStrategies  #-}
+{-# LANGUAGE DerivingVia         #-}
 {-# LANGUAGE FlexibleContexts    #-}
 {-# LANGUAGE NoImplicitPrelude   #-}
 {-# LANGUAGE OverloadedLabels    #-}
@@ -12,13 +13,27 @@ module Advent.Day5 where
 
 import           Perlude
 
+import           Control.Applicative  ((<|>))
 import           Data.Advent          (Day (..))
+import           Data.Functor         (($>))
 import           Data.Maybe           (fromJust)
-import           Data.Text            (intercalate)
+import           GHC.Generics         (Generic)
 import           System.IO.Advent     (getInput, getParsedInput)
-import           Text.Parsec          (anyChar, skipMany)
-import           Text.Parsec.Parselib (Parser, unsafeParseAll)
-type Parsed = ()
+import           Text.Parsec          (anyChar, sepBy, skipMany, try)
+import           Text.Parsec.Parselib (Parser, digitAsNum, literal,
+                                       unsafeParseAll)
+
+newtype Parsed = Buttons [Button]
+  deriving Show via [Button]
+
+data Button =
+  NumberButton Int |
+  TimesButton Int |
+  DivButton Int |
+  Arrow Int Int |
+  Oct |
+  Bksp
+  deriving stock (Show, Generic)
 
 day :: Day
 day = D5
@@ -27,8 +42,7 @@ rawInput :: IO Text
 rawInput = getInput day
 
 example :: Text
-example = intercalate "\n" [
-  ]
+example = "[9] [*9] [/2] [1->9] [oct] [bksp]"
 
 parsedExample :: Parsed
 parsedExample = fromJust $ unsafeParseAll parser example
@@ -37,7 +51,35 @@ parsedInput :: IO Parsed
 parsedInput = getParsedInput day parser
 
 parser :: Parser Parsed
-parser = skipMany anyChar
+parser = Buttons <$> parseButton `sepBy` literal " "
+
+parseButton :: Parser Button
+parseButton =
+  literal "[" *> parseButtonContent <* literal "]"
+
+parseButtonContent :: Parser Button
+parseButtonContent =
+  literal "bksp" $> Bksp <|>
+  parseTimes <|>
+  parseDiv <|>
+  try parseArrow <|>
+  literal "oct" $> Oct <|>
+  NumberButton <$> digitAsNum
+
+parseMod :: Num n => Text -> Parser n
+parseMod prefix = literal prefix >> digitAsNum
+
+parseTimes :: Parser Button
+parseTimes = TimesButton <$> parseMod "*"
+
+parseDiv :: Parser Button
+parseDiv = DivButton <$> parseMod "/"
+
+parseArrow ::Parser Button
+parseArrow =
+  Arrow <$>
+  (digitAsNum <* literal "->") <*>
+  digitAsNum
 
 solve1 :: Parsed -> ()
 solve1 = const ()
