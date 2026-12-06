@@ -16,6 +16,10 @@ import           Perlude
 import           Control.Applicative  ((<|>))
 import           Data.Advent          (Day (..))
 import           Data.Functor         (($>))
+import           Data.Hashable        (Hashable)
+import           Data.HashSet         (HashSet)
+import qualified Data.HashSet         as HashSet
+import           Data.List            (permutations, subsequences)
 import           Data.Maybe           (fromJust)
 import           GHC.Generics         (Generic)
 import           System.IO.Advent     (getInput, getParsedInput)
@@ -33,7 +37,9 @@ data Button =
   Arrow Int Int |
   Oct |
   Bksp
-  deriving stock (Show, Generic)
+  deriving stock (Show, Generic, Eq)
+
+instance Hashable Button
 
 day :: Day
 day = D5
@@ -80,6 +86,40 @@ parseArrow =
   Arrow <$>
   (digitAsNum <* literal "->") <*>
   digitAsNum
+
+recombine :: [[a]] -> [a] -> [[a]]
+recombine _ []    = []
+recombine l (h:t) = ((h:) <$> l) ++ recombine l t
+
+kPermutations :: (Ord n, Num n) => n -> [a] -> [[a]]
+kPermutations n l =
+  let
+    f acc n' =
+      if n' <= 0 then acc
+      else
+        f (acc ++ recombine acc l) (n' - 1)
+
+  in
+    f [[]] n
+
+-- TODO Find a better name for this
+perms :: [a] -> [[a]] -> [[a]]
+perms l acc =
+  let
+    prepend x = (x:) <$> acc
+  in
+    concatMap prepend l
+
+-- TODO Rework this, but it does what we want. Each element of the outer list is
+-- a all the k-permutations with repetition of l, for a given k. We can probably
+-- make this nicer zipping over k
+allPerms :: [a] -> [[[a]]]
+allPerms l =
+  let
+    f prev =
+      prev : f (perms l prev)
+  in
+    f [[]]
 
 solve1 :: Parsed -> ()
 solve1 = const ()
