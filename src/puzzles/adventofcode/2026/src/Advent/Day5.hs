@@ -135,6 +135,13 @@ operate Bksp disp             = disp `div` 10
 operate (Arrow a b) disp      = arrow (a, b) disp
 operate Oct disp              = oct disp
 
+operate4 :: Button -> Int -> Int
+operate4 b x =
+  let
+    r = operate b x
+  in
+    if r > 9999 then x else r
+
 process :: [Button] -> Int -> Int
 process bs d =
   foldl' (flip operate) d bs
@@ -166,7 +173,7 @@ addPress :: HashMap Int [Button] -> Button -> HashMap Int [Button]
 addPress memory button =
   let
     f mem disp seq =
-      HashMap.insert (operate button disp) (button:seq) mem
+      HashMap.insert (operate4 button disp) (button:seq) mem
   in
     -- We want to preserve shorter sequences, just for aesthetics
     foldlWithKey' f HashMap.empty memory
@@ -178,15 +185,27 @@ addPresses bs memory =
   in
     foldl' mergeMemories memory newMems
 
-allSeqs :: Int -> [Button] -> HashMap Int [Button]
-allSeqs 0 _  = HashMap.singleton 0 []
-allSeqs n bs = addPresses bs $ allSeqs (n - 1) bs
+seqsOfMaxPresses :: Int -> [Button] -> HashMap Int [Button]
+seqsOfMaxPresses 0 _  = HashMap.singleton 0 []
+seqsOfMaxPresses n bs = addPresses bs $ seqsOfMaxPresses (n - 1) bs
+
+allSeqs :: [Button] -> HashMap Int [Button]
+allSeqs bs =
+  let
+    f mem =
+      let
+        mem' = addPresses bs mem
+      in
+        if mem == mem' then mem
+        else f mem'
+  in
+    f $ HashMap.singleton 0 []
 
 solve1 :: Parsed -> Int
-solve1 p = sum $ HashMap.keys $ allSeqs 3 $ coerce p
+solve1 p = sum $ HashMap.keys $ seqsOfMaxPresses 3 $ coerce p
 
-solve2 :: Parsed -> ()
-solve2 = const ()
+solve2 :: Parsed -> Int
+solve2 p = sum $ HashMap.keys $ allSeqs $ coerce p
 
 main :: IO ()
 main = do
