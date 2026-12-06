@@ -9,7 +9,13 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections       #-}
 
-module Advent.Day5 where
+module Advent.Day5 (
+  main,
+  example,
+  parsedExample,
+  rawInput,
+  parsedInput,
+  ) where
 
 import           Perlude
 
@@ -20,13 +26,10 @@ import           Data.Functor         (($>))
 import           Data.Hashable        (Hashable)
 import           Data.HashMap.Strict  (HashMap, foldlWithKey', unionWith)
 import qualified Data.HashMap.Strict  as HashMap
-import           Data.HashSet         (HashSet)
-import qualified Data.HashSet         as HashSet
-import           Data.List            (permutations, subsequences)
 import           Data.Maybe           (fromJust)
 import           GHC.Generics         (Generic)
 import           System.IO.Advent     (getInput, getParsedInput)
-import           Text.Parsec          (anyChar, sepBy, skipMany, try)
+import           Text.Parsec          (sepBy, try)
 import           Text.Parsec.Parselib (Parser, digitAsNum, literal,
                                        unsafeParseAll)
 
@@ -90,43 +93,6 @@ parseArrow =
   (digitAsNum <* literal "->") <*>
   digitAsNum
 
-recombine :: [[a]] -> [a] -> [[a]]
-recombine _ []    = []
-recombine l (h:t) = ((h:) <$> l) ++ recombine l t
-
-kPermutations :: (Ord n, Num n) => n -> [a] -> [[a]]
-kPermutations n l =
-  let
-    f acc n' =
-      if n' <= 0 then acc
-      else
-        f (acc ++ recombine acc l) (n' - 1)
-
-  in
-    f [[]] n
-
--- TODO Find a better name for this
-perms :: [a] -> [[a]] -> [[a]]
-perms l acc =
-  let
-    prepend x = (x:) <$> acc
-  in
-    concatMap prepend l
-
--- TODO Rework this, but it does what we want. Each element of the outer list is
--- a all the k-permutations with repetition of l, for a given k. We can probably
--- make this nicer zipping over k
-allPerms :: [a] -> [[[a]]]
-allPerms l =
-  let
-    f prev =
-      prev : f (perms l prev)
-  in
-    f [[]]
-
-allButtonSequences :: Parsed -> [[Button]]
-allButtonSequences = concat . take 4 . allPerms . coerce
-
 operate :: Button -> Int -> Int
 operate (NumberButton n) disp = disp * 10 + n
 operate (TimesButton n) disp  = disp * n
@@ -141,10 +107,6 @@ operate4 b x =
     r = operate b x
   in
     if r > 9999 then x else r
-
-process :: [Button] -> Int -> Int
-process bs d =
-  foldl' (flip operate) d bs
 
 arrow :: (Int, Int) -> Int -> Int
 arrow (a, b) n =
@@ -172,8 +134,8 @@ mergeMemories = unionWith shortest
 addPress :: HashMap Int [Button] -> Button -> HashMap Int [Button]
 addPress memory button =
   let
-    f mem disp seq =
-      HashMap.insert (operate4 button disp) (button:seq) mem
+    f mem disp bSeq =
+      HashMap.insert (operate4 button disp) (button:bSeq) mem
   in
     -- We want to preserve shorter sequences, just for aesthetics
     foldlWithKey' f HashMap.empty memory
