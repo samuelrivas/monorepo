@@ -202,10 +202,10 @@ allSeqs bs =
     f $ HashMap.singleton 0 []
 
 solve1 :: Parsed -> Int
-solve1 p = sum $ HashMap.keys $ seqsOfMaxPresses 3 $ coerce p
+solve1 = sum . HashMap.keys . seqsOfMaxPresses 3 . coerce
 
 solve2 :: Parsed -> Int
-solve2 p = sum $ HashMap.keys $ allSeqs $ coerce p
+solve2 = sum . HashMap.keys . allSeqs . coerce
 
 main :: IO ()
 main = do
