@@ -15,6 +15,7 @@ import           Perlude
 
 import           Control.Applicative  ((<|>))
 import           Data.Advent          (Day (..))
+import           Data.Coerce          (coerce)
 import           Data.Functor         (($>))
 import           Data.Hashable        (Hashable)
 import           Data.HashSet         (HashSet)
@@ -120,6 +121,9 @@ allPerms l =
       prev : f (perms l prev)
   in
     f [[]]
+
+allButtonSequences :: Parsed -> [[Button]]
+allButtonSequences = concat . take 4 . allPerms . coerce
 
 solve1 :: Parsed -> ()
 solve1 = const ()
