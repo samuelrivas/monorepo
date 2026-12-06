@@ -127,6 +127,7 @@ oct n =
 shortest :: Foldable t => t a -> t a -> t a
 shortest a b = if length a > length b then b else a
 
+-- We want to preserve shorter sequences, just for aesthetics
 mergeMemories ::
   HashMap Int [Button] -> HashMap Int [Button] -> HashMap Int [Button]
 mergeMemories = unionWith shortest
@@ -137,7 +138,6 @@ addPress memory button =
     f mem disp bSeq =
       HashMap.insert (operate4 button disp) (button:bSeq) mem
   in
-    -- We want to preserve shorter sequences, just for aesthetics
     foldlWithKey' f HashMap.empty memory
 
 addPresses :: [Button] -> HashMap Int [Button] -> HashMap Int [Button]
