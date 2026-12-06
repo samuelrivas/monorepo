@@ -18,6 +18,8 @@ import           Data.Advent          (Day (..))
 import           Data.Coerce          (coerce)
 import           Data.Functor         (($>))
 import           Data.Hashable        (Hashable)
+import           Data.HashMap.Strict  (HashMap, foldlWithKey', unionWith)
+import qualified Data.HashMap.Strict  as HashMap
 import           Data.HashSet         (HashSet)
 import qualified Data.HashSet         as HashSet
 import           Data.List            (permutations, subsequences)
@@ -153,8 +155,35 @@ oct n =
   then n
   else n `rem` 8 + 10 * oct (n `div` 8)
 
-solve1 :: Parsed -> ()
-solve1 = const ()
+shortest :: Foldable t => t a -> t a -> t a
+shortest a b = if length a > length b then b else a
+
+mergeMemories ::
+  HashMap Int [Button] -> HashMap Int [Button] -> HashMap Int [Button]
+mergeMemories = unionWith shortest
+
+addPress :: HashMap Int [Button] -> Button -> HashMap Int [Button]
+addPress memory button =
+  let
+    f mem disp seq =
+      HashMap.insert (operate button disp) (button:seq) mem
+  in
+    -- We want to preserve shorter sequences, just for aesthetics
+    foldlWithKey' f HashMap.empty memory
+
+addPresses :: [Button] -> HashMap Int [Button] -> HashMap Int [Button]
+addPresses bs memory =
+  let
+    newMems = addPress memory <$> bs
+  in
+    foldl' mergeMemories memory newMems
+
+allSeqs :: Int -> [Button] -> HashMap Int [Button]
+allSeqs 0 _  = HashMap.singleton 0 []
+allSeqs n bs = addPresses bs $ allSeqs (n - 1) bs
+
+solve1 :: Parsed -> Int
+solve1 p = sum $ HashMap.keys $ allSeqs 3 $ coerce p
 
 solve2 :: Parsed -> ()
 solve2 = const ()
