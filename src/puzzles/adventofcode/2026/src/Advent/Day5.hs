@@ -125,6 +125,34 @@ allPerms l =
 allButtonSequences :: Parsed -> [[Button]]
 allButtonSequences = concat . take 4 . allPerms . coerce
 
+operate :: Button -> Int -> Int
+operate (NumberButton n) disp = disp * 10 + n
+operate (TimesButton n) disp  = disp * n
+operate (DivButton n) disp    = disp `div` n
+operate Bksp disp             = disp `div` 10
+operate (Arrow a b) disp      = arrow (a, b) disp
+operate Oct disp              = oct disp
+
+process :: [Button] -> Int -> Int
+process bs d =
+  foldl' (flip operate) d bs
+
+arrow :: (Int, Int) -> Int -> Int
+arrow (a, b) n =
+  let
+    r = n `rem` 10
+    r' = if r == a then b else r
+  in
+    if n < 10
+    then r'
+    else r' + 10 * arrow (a, b) (n `div` 10)
+
+oct :: Int -> Int
+oct n =
+  if n < 8
+  then n
+  else n `rem` 8 + 10 * oct (n `div` 8)
+
 solve1 :: Parsed -> ()
 solve1 = const ()
 
