@@ -8,7 +8,13 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections       #-}
 
-module Advent.Day13 where
+module Advent.Day13 (
+  main,
+  example,
+  parsedExample,
+  rawInput,
+  parsedInput,
+  ) where
 
 import           Perlude
 
