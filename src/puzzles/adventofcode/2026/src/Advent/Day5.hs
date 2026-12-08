@@ -107,6 +107,8 @@ operate Bksp disp             = disp `div` 10
 operate (Arrow a b) disp      = arrow (a, b) disp
 operate Oct disp              = oct disp
 
+-- This is operate, but with the restriction that the result has 4 digits. When
+-- overflowing the previous result is kept
 operate4 :: Button -> Int -> Int
 operate4 b x =
   let
@@ -138,6 +140,7 @@ mergeMemories ::
   HashMap Int [Button] -> HashMap Int [Button] -> HashMap Int [Button]
 mergeMemories = unionWith shortest
 
+-- Add button to all the sequences in memory
 addPress :: HashMap Int [Button] -> Button -> HashMap Int [Button]
 addPress memory button =
   let
@@ -146,6 +149,10 @@ addPress memory button =
   in
     foldlWithKey' f HashMap.empty memory
 
+-- For each button in bs, add it to each of the sequences in memory.
+--
+-- If memory is [a, b] and [c, d], addPresses of [x, y] results in [x, a, b],
+-- [x, c, d], [y, a, b] and [y, c, d]
 addPresses :: [Button] -> HashMap Int [Button] -> HashMap Int [Button]
 addPresses bs memory =
   let
@@ -153,10 +160,12 @@ addPresses bs memory =
   in
     foldl' mergeMemories memory newMems
 
+-- All sequences of maximum n presses of any button in bs
 seqsOfMaxPresses :: Int -> [Button] -> HashMap Int [Button]
 seqsOfMaxPresses 0 _  = HashMap.singleton 0 []
 seqsOfMaxPresses n bs = addPresses bs $ seqsOfMaxPresses (n - 1) bs
 
+-- All possible sequences of presses of buttons in bs
 allSeqs :: [Button] -> HashMap Int [Button]
 allSeqs bs =
   let
