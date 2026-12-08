@@ -1,3 +1,9 @@
+-- TODO: Reimplement this as a tree solution. The current implementation works,
+-- but is inefficient, we keep calculating steps that we know lead to visited
+-- nodes (display values). If we treat this as a graph problem, where displays
+-- are nodes and buttons are edges, we can solve the first part as a BSF scan,
+-- and the second one as a full tree search
+
 {-# OPTIONS_GHC -Wall #-}
 
 {-# LANGUAGE DerivingStrategies  #-}
