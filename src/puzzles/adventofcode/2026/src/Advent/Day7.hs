@@ -20,7 +20,7 @@ module Advent.Day7 (
 
 import           Perlude
 
-import           Control.Applicative       ((<|>))
+import           Control.Applicative       (Alternative, empty, (<|>))
 import           Control.Lens              (_1, assign, at, modifying, over,
                                             set, use, view)
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
@@ -35,6 +35,7 @@ import           Data.HashMap.Strict       (HashMap)
 import qualified Data.HashMap.Strict       as HashMap
 import           Data.Maybe                (fromJust)
 import           Data.Text                 (intercalate)
+import           Fmt                       ((+|), (+||), (|+), (||+))
 import           GHC.Generics              (Generic)
 import           System.IO.Advent          (getInput, getParsedInput)
 import           Text.Parsec               (anyChar, skipMany, upper)
@@ -62,10 +63,10 @@ type Locations = HashMap Location Reference
 
 class MonadMemory k v m where
   remember :: k -> v -> m ()
-  recall :: k -> m (Maybe v)
+  recall :: Alternative m => k -> m v
 
 class MonadParsed m where
-  reference :: Location -> m (Maybe Reference)
+  reference :: Alternative m => Location -> m Reference
 
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
@@ -84,12 +85,12 @@ runAppT app ls mem =
     s = runReaderT r ls
   in runStateT s mem
 
-instance Monad m => MonadMemory Location Coord (AppT m) where
+instance (Monad m) => MonadMemory Location Coord (AppT m) where
   remember l = assign (at l) . Just
-  recall l = use (at l)
+  recall l = use (at l) >>= maybe empty pure
 
 instance Monad m => MonadParsed (AppT m) where
-  reference l = view (at l)
+  reference l = view (at l) >>= maybe empty pure
 
 day :: Day
 day = D7
@@ -161,35 +162,20 @@ makeLocations is =
   in
     HashMap.fromList $ toTuple <$> is
 
-getCoord ::
-  (Monad m, MonadMemory Location Coord m, MonadParsed m) => Location -> m (Maybe Coord)
-getCoord l =
-  runMaybeT $ recallLocation l
-
-recallLocation :: MonadMemory Location a m => Location -> MaybeT m a
-recallLocation = MaybeT . recall
-
-findLocation :: (Monad m, MonadParsed m) => Location -> MaybeT m Coord
-findLocation l =
-  MaybeT $ do
-  reference l >>= \case
-    Just (At c) -> pure (Just c)
-    _ -> pure Nothing
-
-solveReference ::
-  (Monad m, MonadMemory Location Coord m, MonadParsed m) =>
-  Reference -> m (Maybe Coord)
-solveReference (At c) = pure (Just c)
-solveReference (From c l) =
-  do
-    c' <- solveLocation l
-    pure (plus c <$> c')
-solveReference (Between c1 c2) = undefined
+recallLocation :: (Alternative m, MonadMemory Location a m) => Location -> m a
+recallLocation l = recall l
 
 solveLocation ::
-  (Monad m, MonadMemory Location Coord m, MonadParsed m) =>
-  Location -> m (Maybe Coord)
-solveLocation = undefined
+  (Monad m, MonadParsed m, MonadFail m) => Reference -> m Coord
+solveLocation l = undefined
+
+solveReference ::
+  (Monad m, MonadMemory Location Coord m, MonadParsed m, MonadFail m) =>
+  Reference -> m Coord
+solveReference (At c)          = pure c
+solveReference (From c l)      = undefined
+solveReference (Between l1 l2) = undefined
+
 
 runWithInstructions :: Monad m => AppT m a -> Parsed -> m (a, Memory)
 runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
