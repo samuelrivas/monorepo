@@ -21,8 +21,8 @@ module Advent.Day7 (
 import           Perlude
 
 import           Control.Applicative       (Alternative, empty, (<|>))
-import           Control.Lens              (_1, assign, at, modifying, over,
-                                            set, use, view)
+import           Control.Lens              (_1, assign, at, both, modifying,
+                                            over, set, use, view)
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
 import           Control.Monad.State       (StateT, runStateT)
 import           Control.Monad.State.Class (MonadState)
@@ -30,6 +30,7 @@ import           Control.Monad.Trans.Class (MonadTrans, lift)
 import           Control.Monad.Trans.Maybe (MaybeT (..))
 import           Data.Advent               (Day (..))
 import           Data.Bidim                (Coord, plus)
+import           Data.Functor.Identity     (runIdentity)
 import           Data.Hashable             (Hashable)
 import           Data.HashMap.Strict       (HashMap)
 import qualified Data.HashMap.Strict       as HashMap
@@ -176,8 +177,15 @@ solveReference ::
   (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
   Location -> Reference -> m Coord
 solveReference _ (At c)          = pure c
-solveReference _ (From c l)      = undefined
-solveReference _ (Between l1 l2) = undefined
+solveReference _ (From c1 l)      =
+  do
+    c2 <- solveLocation l
+    pure $ plus c1 c2
+solveReference _ (Between l1 l2) =
+  do
+    c1 <- solveLocation l1
+    c2 <- solveLocation l2
+    pure $ over both (`div` 2) (plus c1 c2)
 
 solveLocation ::
   (Monad m,
@@ -204,8 +212,18 @@ runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
 evalWithInstructions :: Monad m => AppT m a -> Parsed -> m a
 evalWithInstructions x p = view _1 <$> runWithInstructions x p
 
-solve1 :: Parsed -> ()
-solve1 = const ()
+showCoord :: Coord -> Text
+showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
+
+shovel :: Location
+shovel = Location "SHOVEL"
+
+solve1 :: Parsed -> Text
+solve1 parsed =
+  let
+    maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ shovel) parsed
+  in
+    showCoord . fromJust $ maybeC
 
 solve2 :: Parsed -> ()
 solve2 = const ()
