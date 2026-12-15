@@ -174,10 +174,10 @@ recallLocation l = recall l >>= maybe empty pure
 
 solveReference ::
   (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
-  Reference -> m Coord
-solveReference (At c)          = pure c
-solveReference (From c l)      = undefined
-solveReference (Between l1 l2) = undefined
+  Location -> Reference -> m Coord
+solveReference _ (At c)          = pure c
+solveReference _ (From c l)      = undefined
+solveReference _ (Between l1 l2) = undefined
 
 solveLocation ::
   (Monad m,
@@ -188,7 +188,9 @@ solveLocation ::
 solveLocation l =
   do
     r <- reference l >>= maybe empty pure
-    solveReference r
+    c <- solveReference l r
+    remember l c
+    pure c
 
 findLocation ::
   (Monad m, Alternative m, MonadParsed m, MonadMemory Location Coord m) =>
