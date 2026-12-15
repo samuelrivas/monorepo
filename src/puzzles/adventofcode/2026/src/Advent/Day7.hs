@@ -26,7 +26,7 @@ import           Control.Lens              (_1, assign, at, modifying, over,
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
 import           Control.Monad.State       (StateT, runStateT)
 import           Control.Monad.State.Class (MonadState)
-import           Control.Monad.Trans.Class (lift)
+import           Control.Monad.Trans.Class (MonadTrans, lift)
 import           Control.Monad.Trans.Maybe (MaybeT (..))
 import           Data.Advent               (Day (..))
 import           Data.Bidim                (Coord, plus)
@@ -63,10 +63,17 @@ type Locations = HashMap Location Reference
 
 class MonadMemory k v m where
   remember :: k -> v -> m ()
-  recall :: Alternative m => k -> m v
+  recall :: k -> m (Maybe v)
 
 class MonadParsed m where
-  reference :: Alternative m => Location -> m Reference
+  reference :: Location -> m (Maybe Reference)
+
+instance (Monad m, MonadMemory k v m) => MonadMemory k v (MaybeT m) where
+  remember k v = lift $ remember k v
+  recall k = lift $ recall k
+
+instance (Monad m, MonadParsed m) => MonadParsed (MaybeT m) where
+  reference l = lift $ reference l
 
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
@@ -76,7 +83,7 @@ newtype AppT m a = AppT {
   unAppT :: ReaderT Locations (StateT Memory m) a
   }
   deriving stock (Generic)
-  deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState Memory)
+  deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState Memory, Alternative)
 
 runAppT :: Monad m => AppT m a -> Locations -> Memory -> m (a, Memory)
 runAppT app ls mem =
@@ -85,12 +92,12 @@ runAppT app ls mem =
     s = runReaderT r ls
   in runStateT s mem
 
-instance (Monad m) => MonadMemory Location Coord (AppT m) where
+instance Monad m => MonadMemory Location Coord (AppT m) where
   remember l = assign (at l) . Just
-  recall l = use (at l) >>= maybe empty pure
+  recall l = use (at l)
 
 instance Monad m => MonadParsed (AppT m) where
-  reference l = view (at l) >>= maybe empty pure
+  reference l = view (at l)
 
 day :: Day
 day = D7
@@ -162,20 +169,32 @@ makeLocations is =
   in
     HashMap.fromList $ toTuple <$> is
 
-recallLocation :: (Alternative m, MonadMemory Location a m) => Location -> m a
-recallLocation l = recall l
-
-solveLocation ::
-  (Monad m, MonadParsed m, MonadFail m) => Reference -> m Coord
-solveLocation l = undefined
+recallLocation :: (Monad m, Alternative m, MonadMemory Location a m) => Location -> m a
+recallLocation l = recall l >>= maybe empty pure
 
 solveReference ::
-  (Monad m, MonadMemory Location Coord m, MonadParsed m, MonadFail m) =>
+  (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
   Reference -> m Coord
 solveReference (At c)          = pure c
 solveReference (From c l)      = undefined
 solveReference (Between l1 l2) = undefined
 
+solveLocation ::
+  (Monad m,
+   MonadParsed m,
+   MonadMemory Location Coord m,
+   Alternative m) =>
+  Location -> m Coord
+solveLocation l =
+  do
+    r <- reference l >>= maybe empty pure
+    solveReference r
+
+findLocation ::
+  (Monad m, Alternative m, MonadParsed m, MonadMemory Location Coord m) =>
+  Location -> m Coord
+findLocation l =
+  recallLocation l <|> solveLocation l
 
 runWithInstructions :: Monad m => AppT m a -> Parsed -> m (a, Memory)
 runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
