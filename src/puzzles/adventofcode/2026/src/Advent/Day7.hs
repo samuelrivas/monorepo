@@ -218,6 +218,9 @@ showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
 shovel :: Location
 shovel = Location "SHOVEL"
 
+giantX :: Location
+giantX = Location "X"
+
 solve1 :: Parsed -> Text
 solve1 parsed =
   let
@@ -225,15 +228,20 @@ solve1 parsed =
   in
     showCoord . fromJust $ maybeC
 
-solve2 :: Parsed -> ()
-solve2 = const ()
+solve2 :: Parsed -> Text
+solve2 parsed =
+  let
+    maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ giantX) parsed
+  in
+    showCoord . fromJust $ maybeC
 
 main :: IO ()
 main = do
   input <- getParsedInput day parser
 
   putStr "Solution 1: "
-  print $ solve1 input
+  putStrLn $ solve1 input
 
+  -- We are resetting the memory here, but is fast enough
   putStr "Solution 2: "
-  print $ solve2 input
+  putStrLn $ solve2 input

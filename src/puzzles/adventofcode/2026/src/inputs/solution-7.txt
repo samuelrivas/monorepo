@@ -1,0 +1,2 @@
+Solution 1: 10599,11485
+Solution 2: ()
