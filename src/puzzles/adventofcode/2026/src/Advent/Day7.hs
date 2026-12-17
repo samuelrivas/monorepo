@@ -34,6 +34,8 @@ import           Data.Functor.Identity     (runIdentity)
 import           Data.Hashable             (Hashable)
 import           Data.HashMap.Strict       (HashMap)
 import qualified Data.HashMap.Strict       as HashMap
+import           Data.HashSet              (HashSet)
+import qualified Data.HashSet              as HashSet
 import           Data.Maybe                (fromJust)
 import           Data.Text                 (intercalate)
 import           Fmt                       ((+|), (+||), (|+), (||+))
@@ -47,7 +49,9 @@ import           Text.Parsec.Parselib      (Parser, digitsAsNum, linesOf,
 data Instruction = Instruction {
   location  :: Location,
   reference :: Reference
-} deriving stock (Show, Generic)
+} deriving stock (Show, Generic, Eq)
+
+instance Hashable Instruction
 
 newtype Location = Location Text
   deriving newtype (Show, Eq, Hashable)
@@ -55,19 +59,21 @@ newtype Location = Location Text
 data Reference = At Coord |
   From Coord Location |
   Between Location Location
-  deriving stock (Show)
+  deriving stock (Show, Eq, Generic)
+
+instance Hashable Reference
 
 type Parsed = [Instruction]
 
 type Memory = HashMap Location Coord
-type Locations = HashMap Location Reference
+type Locations = HashMap Location (HashSet Reference)
 
 class MonadMemory k v m where
   remember :: k -> v -> m ()
   recall :: k -> m (Maybe v)
 
 class MonadParsed m where
-  reference :: Location -> m (Maybe Reference)
+  reference :: Location -> m (Maybe (HashSet Reference))
 
 instance (Monad m, MonadMemory k v m) => MonadMemory k v (MaybeT m) where
   remember k v = lift $ remember k v
@@ -161,79 +167,85 @@ parseCoord =
   num
 
 storeLocation :: Location -> Reference -> Locations -> Locations
-storeLocation l r = set (at l) $ Just r
+storeLocation l = HashMap.insertWith (HashSet.union) l . HashSet.singleton
 
 makeLocations :: [Instruction] -> Locations
 makeLocations is =
   let
-    toTuple = (,) <$> view #location <*> view #reference
+    toTuple i = (view #location i, HashSet.singleton $ view #reference i)
   in
-    HashMap.fromList $ toTuple <$> is
+    HashMap.fromListWith HashSet.union $ toTuple <$> is
 
-recallLocation :: (Monad m, Alternative m, MonadMemory Location a m) => Location -> m a
-recallLocation l = recall l >>= maybe empty pure
+-- recallLocation :: (Monad m, Alternative m, MonadMemory Location a m) => Location -> m a
+-- recallLocation l = recall l >>= maybe empty pure
 
-solveReference ::
-  (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
-  Location -> Reference -> m Coord
-solveReference _ (At c)          = pure c
-solveReference _ (From c1 l)      =
-  do
-    c2 <- solveLocation l
-    pure $ plus c1 c2
-solveReference _ (Between l1 l2) =
-  do
-    c1 <- solveLocation l1
-    c2 <- solveLocation l2
-    pure $ over both (`div` 2) (plus c1 c2)
+-- solveReference ::
+--   (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
+--   Location -> Reference -> m Coord
+-- solveReference _ (At c)          = pure c
+-- solveReference _ (From c1 l)      =
+--   do
+--     c2 <- solveLocation l
+--     pure $ plus c1 c2
+-- solveReference _ (Between l1 l2) =
+--   do
+--     c1 <- solveLocation l1
+--     c2 <- solveLocation l2
+--     pure $ over both (`div` 2) (plus c1 c2)
 
-solveLocation ::
-  (Monad m,
-   MonadParsed m,
-   MonadMemory Location Coord m,
-   Alternative m) =>
-  Location -> m Coord
-solveLocation l =
-  do
-    r <- reference l >>= maybe empty pure
-    c <- solveReference l r
-    remember l c
-    pure c
+-- solveLocation ::
+--   (Monad m,
+--    MonadParsed m,
+--    MonadMemory Location Coord m,
+--    Alternative m) =>
+--   Location -> m Coord
+-- solveLocation l =
+--   do
+--     r <- reference l >>= maybe empty pure
+--     c <- solveReference l r
+--     remember l c
+--     pure c
 
-findLocation ::
-  (Monad m, Alternative m, MonadParsed m, MonadMemory Location Coord m) =>
-  Location -> m Coord
-findLocation l =
-  recallLocation l <|> solveLocation l
+-- findLocation ::
+--   (Monad m, Alternative m, MonadParsed m, MonadMemory Location Coord m) =>
+--   Location -> m Coord
+-- findLocation l =
+--   recallLocation l <|> solveLocation l
 
-runWithInstructions :: Monad m => AppT m a -> Parsed -> m (a, Memory)
-runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
+-- runWithInstructions :: Monad m => AppT m a -> Parsed -> m (a, Memory)
+-- runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
 
-evalWithInstructions :: Monad m => AppT m a -> Parsed -> m a
-evalWithInstructions x p = view _1 <$> runWithInstructions x p
+-- evalWithInstructions :: Monad m => AppT m a -> Parsed -> m a
+-- evalWithInstructions x p = view _1 <$> runWithInstructions x p
 
-showCoord :: Coord -> Text
-showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
+-- showCoord :: Coord -> Text
+-- showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
 
-shovel :: Location
-shovel = Location "SHOVEL"
+-- shovel :: Location
+-- shovel = Location "SHOVEL"
 
-giantX :: Location
-giantX = Location "X"
+-- giantX :: Location
+-- giantX = Location "X"
+
+-- solve1 :: Parsed -> Text
+-- solve1 parsed =
+--   let
+--     maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ shovel) parsed
+--   in
+--     showCoord . fromJust $ maybeC
+
+-- solve2 :: Parsed -> Text
+-- solve2 parsed =
+--   let
+--     maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ giantX) parsed
+--   in
+--     showCoord . fromJust $ maybeC
 
 solve1 :: Parsed -> Text
-solve1 parsed =
-  let
-    maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ shovel) parsed
-  in
-    showCoord . fromJust $ maybeC
+solve1 = const "no solution"
 
 solve2 :: Parsed -> Text
-solve2 parsed =
-  let
-    maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ giantX) parsed
-  in
-    showCoord . fromJust $ maybeC
+solve2 = const "no solution"
 
 main :: IO ()
 main = do
