@@ -1,14 +1,15 @@
 {-# OPTIONS_GHC -Wall #-}
 
-{-# LANGUAGE DerivingStrategies  #-}
-{-# LANGUAGE FlexibleContexts    #-}
-{-# LANGUAGE LambdaCase          #-}
-{-# LANGUAGE NoFieldSelectors    #-}
-{-# LANGUAGE NoImplicitPrelude   #-}
-{-# LANGUAGE OverloadedLabels    #-}
-{-# LANGUAGE OverloadedStrings   #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TupleSections       #-}
+{-# LANGUAGE DerivingStrategies    #-}
+{-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE FlexibleContexts      #-}
+{-# LANGUAGE LambdaCase            #-}
+{-# LANGUAGE NoFieldSelectors      #-}
+{-# LANGUAGE NoImplicitPrelude     #-}
+{-# LANGUAGE OverloadedLabels      #-}
+{-# LANGUAGE OverloadedStrings     #-}
+{-# LANGUAGE ScopedTypeVariables   #-}
+{-# LANGUAGE TupleSections         #-}
 
 module Advent.Day7 (
   main,
@@ -22,7 +23,8 @@ import           Perlude
 
 import           Control.Applicative       (Alternative, empty, (<|>))
 import           Control.Lens              (_1, assign, at, both, modifying,
-                                            over, set, use, view)
+                                            over, set, use, uses, view)
+import           Control.Monad.MonadSearch (MonadSearch (..))
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
 import           Control.Monad.State       (StateT, runStateT)
 import           Control.Monad.State.Class (MonadState)
@@ -36,6 +38,8 @@ import           Data.HashMap.Strict       (HashMap)
 import qualified Data.HashMap.Strict       as HashMap
 import           Data.HashSet              (HashSet)
 import qualified Data.HashSet              as HashSet
+import           Data.List                 (uncons)
+import           Data.List.NonEmpty        (NonEmpty)
 import           Data.Maybe                (fromJust)
 import           Data.Text                 (intercalate)
 import           Fmt                       ((+|), (+||), (|+), (||+))
@@ -65,46 +69,37 @@ instance Hashable Reference
 
 type Parsed = [Instruction]
 
-type Memory = HashMap Location Coord
 type Locations = HashMap Location (HashSet Reference)
 
-class MonadMemory k v m where
-  remember :: k -> v -> m ()
-  recall :: k -> m (Maybe v)
+data AppState = AppState {
+  target  :: Location,
+  seen    :: HashSet Node,
+  pending :: [Node]
+  }
+  deriving stock (Show, Generic)
 
-class MonadParsed m where
-  reference :: Location -> m (Maybe (HashSet Reference))
-
-instance (Monad m, MonadMemory k v m) => MonadMemory k v (MaybeT m) where
-  remember k v = lift $ remember k v
-  recall k = lift $ recall k
-
-instance (Monad m, MonadParsed m) => MonadParsed (MaybeT m) where
-  reference l = lift $ reference l
+data Node = Node {
+  stack  :: NonEmpty Instruction,
+  solved :: HashMap Location Coord
+  }
+  deriving stock (Generic, Show)
 
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
 -- since we are dealing with elves, we can just believe that the world is pure
 -- and live with only one app monad that dodges IO entirely
 newtype AppT m a = AppT {
-  unAppT :: ReaderT Locations (StateT Memory m) a
+  unAppT :: ReaderT Locations (StateT AppState m) a
   }
   deriving stock (Generic)
-  deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState Memory, Alternative)
+  deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState AppState, Alternative)
 
-runAppT :: Monad m => AppT m a -> Locations -> Memory -> m (a, Memory)
+runAppT :: Monad m => AppT m a -> Locations -> AppState -> m (a, AppState)
 runAppT app ls mem =
   let
     r = view #unAppT app
     s = runReaderT r ls
   in runStateT s mem
-
-instance Monad m => MonadMemory Location Coord (AppT m) where
-  remember l = assign (at l) . Just
-  recall l = use (at l)
-
-instance Monad m => MonadParsed (AppT m) where
-  reference l = view (at l)
 
 day :: Day
 day = D7
@@ -166,15 +161,67 @@ parseCoord =
   num <* literal "," <*>
   num
 
-storeLocation :: Location -> Reference -> Locations -> Locations
-storeLocation l = HashMap.insertWith (HashSet.union) l . HashSet.singleton
+inferred :: Instruction -> [Instruction]
+inferred i =
+  case view #reference i of
+    From c l ->
+      [Instruction l (From (over both negate c) (view #location i))]
+    _ -> []
 
-makeLocations :: [Instruction] -> Locations
-makeLocations is =
-  let
-    toTuple i = (view #location i, HashSet.singleton $ view #reference i)
-  in
-    HashMap.fromListWith HashSet.union $ toTuple <$> is
+addInferred :: [Instruction] -> [Instruction]
+addInferred = concatMap (\i -> i : inferred i)
+
+instructionToTuple :: Instruction -> (Location, HashSet Reference)
+instructionToTuple i = (view #location i, HashSet.singleton $ view #reference i)
+
+makeLocations :: Parsed -> Locations
+makeLocations =
+  HashMap.fromListWith HashSet.union . fmap instructionToTuple . addInferred
+
+popNode' :: MonadState AppState m => m (Maybe Node)
+popNode' =
+  uncons <$> use #pending >>= \case
+    Just (h, t) -> assign #pending t >> pure (Just h)
+    Nothing -> pure Nothing
+
+pushNode' :: MonadState AppState m => Node -> m ()
+pushNode' n = modifying #pending (n:)
+
+seenNode' :: MonadState AppState m => Node -> m Bool
+seenNode' n = uses #seen (HashSet.member n)
+
+goalNode' :: MonadState AppState m => Node -> m Bool
+goalNode' n =
+  do
+    t <- use #target
+    let
+      i = head (view #stack n)
+    pure $ HashMap.member (view #location n) (view #solved n)
+
+markSeen' :: MonadState AppState m => Node -> m ()
+markSeen' l = modifying #seen (HashSet.insert l)
+
+explode' :: MonadState AppState m => Node -> m [Node]
+explode' n =
+  case view #solved n of
+    True  -> pure []
+    False -> explodeRef (view #location n)
+
+explodeRef ::
+  (MonadState AppState m, MonadReader Locations m) => Location -> m [Node]
+explodeRef = undefined
+
+instance Monad m => MonadSearch Node (AppT m) where
+  popNode = popNode'
+  pushNode = pushNode'
+  seenNode = seenNode'
+  goalNode = goalNode'
+  markSeen = markSeen'
+  explode = explode'
+
+isAt :: Reference -> Bool
+isAt (At _) = True
+isAt _      = False
 
 -- recallLocation :: (Monad m, Alternative m, MonadMemory Location a m) => Location -> m a
 -- recallLocation l = recall l >>= maybe empty pure
