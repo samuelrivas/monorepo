@@ -40,7 +40,8 @@ import           Data.HashSet              (HashSet)
 import qualified Data.HashSet              as HashSet
 import           Data.List                 (uncons)
 import           Data.List.NonEmpty        (NonEmpty)
-import           Data.Maybe                (fromJust)
+import           Data.Maybe                (catMaybes, fromJust)
+import           Data.String               (IsString)
 import           Data.Text                 (intercalate)
 import           Fmt                       ((+|), (+||), (|+), (||+))
 import           GHC.Generics              (Generic)
@@ -58,7 +59,7 @@ data Instruction = Instruction {
 instance Hashable Instruction
 
 newtype Location = Location Text
-  deriving newtype (Show, Eq, Hashable)
+  deriving newtype (Show, Eq, Hashable, IsString)
 
 data Reference = At Coord |
   From Coord Location |
@@ -72,17 +73,11 @@ type Parsed = [Instruction]
 type Locations = HashMap Location (HashSet Reference)
 
 data AppState = AppState {
-  target  :: Location,
-  seen    :: HashSet Node,
-  pending :: [Node]
+  solved :: HashMap Location Coord,
+  target :: Location,
+  stack  :: [Location]
   }
   deriving stock (Show, Generic)
-
-data Node = Node {
-  stack  :: NonEmpty Instruction,
-  solved :: HashMap Location Coord
-  }
-  deriving stock (Generic, Show)
 
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
@@ -100,6 +95,9 @@ runAppT app ls mem =
     r = view #unAppT app
     s = runReaderT r ls
   in runStateT s mem
+
+initialState :: Location -> AppState
+initialState target = AppState HashMap.empty target []
 
 day :: Day
 day = D7
@@ -178,46 +176,27 @@ makeLocations :: Parsed -> Locations
 makeLocations =
   HashMap.fromListWith HashSet.union . fmap instructionToTuple . addInferred
 
-popNode' :: MonadState AppState m => m (Maybe Node)
-popNode' =
-  uncons <$> use #pending >>= \case
-    Just (h, t) -> assign #pending t >> pure (Just h)
-    Nothing -> pure Nothing
-
-pushNode' :: MonadState AppState m => Node -> m ()
-pushNode' n = modifying #pending (n:)
-
-seenNode' :: MonadState AppState m => Node -> m Bool
-seenNode' n = uses #seen (HashSet.member n)
-
-goalNode' :: MonadState AppState m => Node -> m Bool
-goalNode' n =
+canSolve :: MonadState AppState m => Reference ->
+  m (Either  [Location] Coord)
+canSolve (At c) = pure $ Right c
+canSolve (From c l) =
   do
-    t <- use #target
-    let
-      i = head (view #stack n)
-    pure $ HashMap.member (view #location n) (view #solved n)
+    c' <- use (#solved . at l)
+    pure $ maybe (Left [l]) Right (plus c <$> c')
+canSolve (Between l1 l2) =
+  do
+    c1 <- use (#solved . at l1)
+    c2 <- use (#solved . at l2)
+    let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
+    pure $ maybe (Left pending) Right (midPoint <$> c1 <*> c2)
 
-markSeen' :: MonadState AppState m => Node -> m ()
-markSeen' l = modifying #seen (HashSet.insert l)
+-- TODO: What's the right way of doing this?
+unJust :: (Maybe b, a) -> Maybe a
+unJust (Just a, _)  = Nothing
+unJust (Nothing, a) = Just a
 
-explode' :: MonadState AppState m => Node -> m [Node]
-explode' n =
-  case view #solved n of
-    True  -> pure []
-    False -> explodeRef (view #location n)
-
-explodeRef ::
-  (MonadState AppState m, MonadReader Locations m) => Location -> m [Node]
-explodeRef = undefined
-
-instance Monad m => MonadSearch Node (AppT m) where
-  popNode = popNode'
-  pushNode = pushNode'
-  seenNode = seenNode'
-  goalNode = goalNode'
-  markSeen = markSeen'
-  explode = explode'
+midPoint :: Coord -> Coord -> Coord
+midPoint c1 c2 = over both (`div` 2) $ plus c1 c2
 
 isAt :: Reference -> Bool
 isAt (At _) = True
