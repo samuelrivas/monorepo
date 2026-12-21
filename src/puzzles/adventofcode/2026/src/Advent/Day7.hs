@@ -33,6 +33,7 @@ import           Control.Monad.Trans.Maybe (MaybeT (..))
 import           Data.Advent               (Day (..))
 import           Data.Bidim                (Coord, plus)
 import           Data.Foldable             (fold)
+import           Data.Functor              (void)
 import           Data.Functor.Identity     (runIdentity)
 import           Data.Hashable             (Hashable)
 import           Data.HashMap.Strict       (HashMap)
@@ -224,8 +225,7 @@ popNext =
   assign #stack t
   pure h
 
--- Returns a solved location, or stacks the requirements and the unsolved
--- location
+-- Returns and memoises a solved location, or stacks the requirements
 processLocation ::
   (MonadState AppState m, MonadReader Locations m) =>
   Location -> m (Maybe Coord)
@@ -239,8 +239,24 @@ processLocation l =
         pure x
     Unsolved r ->
       do
-        modifying #stack ((r ++ [l]) ++)
+        modifying #stack (r ++)
         empty
+
+-- Keeps processing until the stack is empty
+--
+-- We are assuming no loops here. As the instructions don't specify how to solve
+-- them, we assume that the solution doesn't have infinite loops.
+--
+-- a more generic implementation needs to remember which locations we have
+-- already visited
+runStack ::
+  (MonadState AppState m, MonadReader Locations m) => m (Maybe Coord)
+runStack =
+  runMaybeT $ do
+  l <- MaybeT popNext
+  _ <- void $ processLocation l
+  MaybeT runStack
+
 
 -- TODO: What's the right way of doing this?
 unJust :: (Maybe b, a) -> Maybe a
