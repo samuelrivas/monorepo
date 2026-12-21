@@ -32,6 +32,7 @@ import           Control.Monad.Trans.Class (MonadTrans, lift)
 import           Control.Monad.Trans.Maybe (MaybeT (..))
 import           Data.Advent               (Day (..))
 import           Data.Bidim                (Coord, plus)
+import           Data.Foldable             (fold)
 import           Data.Functor.Identity     (runIdentity)
 import           Data.Hashable             (Hashable)
 import           Data.HashMap.Strict       (HashMap)
@@ -68,13 +69,27 @@ data Reference = At Coord |
 
 instance Hashable Reference
 
+-- Either is solved with s, or remains unsolved requiring r. The order of the
+-- arguments follows that of Either, but the <> operation short-circuits success
+data IsSolved r s =
+  Solved s |
+  Unsolved r
+  deriving stock (Generic, Show)
+
+instance Semigroup r => Semigroup (IsSolved r s) where
+  Solved x <> _              = Solved x
+  _ <> Solved x              = Solved x
+  Unsolved y1 <> Unsolved y2 = Unsolved $ y1 <> y2
+
+instance Monoid r => Monoid (IsSolved r s) where
+  mempty = Unsolved mempty
+
 type Parsed = [Instruction]
 
 type Locations = HashMap Location (HashSet Reference)
 
 data AppState = AppState {
   solved :: HashMap Location Coord,
-  target :: Location,
   stack  :: [Location]
   }
   deriving stock (Show, Generic)
@@ -96,8 +111,8 @@ runAppT app ls mem =
     s = runReaderT r ls
   in runStateT s mem
 
-initialState :: Location -> AppState
-initialState target = AppState HashMap.empty target []
+initialState :: AppState
+initialState = AppState HashMap.empty []
 
 day :: Day
 day = D7
@@ -176,19 +191,56 @@ makeLocations :: Parsed -> Locations
 makeLocations =
   HashMap.fromListWith HashSet.union . fmap instructionToTuple . addInferred
 
-canSolve :: MonadState AppState m => Reference ->
-  m (Either  [Location] Coord)
-canSolve (At c) = pure $ Right c
+canSolve ::
+  MonadState AppState m => Reference -> m (IsSolved [Location] Coord)
+canSolve (At c) = pure $ Solved c
 canSolve (From c l) =
   do
     c' <- use (#solved . at l)
-    pure $ maybe (Left [l]) Right (plus c <$> c')
+    pure $ maybe (Unsolved [l]) Solved (plus c <$> c')
 canSolve (Between l1 l2) =
   do
     c1 <- use (#solved . at l1)
     c2 <- use (#solved . at l2)
     let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
-    pure $ maybe (Left pending) Right (midPoint <$> c1 <*> c2)
+    pure $ maybe (Unsolved pending) Solved (midPoint <$> c1 <*> c2)
+
+canSolves ::
+  MonadState AppState m => [Reference] -> m (IsSolved [Location] Coord)
+canSolves = fmap fold . traverse canSolve
+
+mergeCanSolve ::
+  Either [Locations] Coord ->
+  Either [Locations] Coord ->
+  Either [Locations] Coord
+mergeCanSolve (Right c) _           = Right c
+mergeCanSolve _ (Right c)           = Right c
+mergeCanSolve (Left ls1) (Left ls2) = Left $ ls1 ++ ls2
+
+popNext :: MonadState AppState m => m (Maybe Location)
+popNext =
+  runMaybeT $ do
+  (h, t) <- MaybeT $ uses #stack uncons
+  assign #stack t
+  pure h
+
+-- Returns a solved location, or stacks the requirements and the unsolved
+-- location
+processLocation ::
+  (MonadState AppState m, MonadReader Locations m) =>
+  Location -> m (Maybe Coord)
+processLocation l =
+  runMaybeT $ do
+  is <- MaybeT $ view (at l)
+  canSolves (HashSet.toList is) >>= \case
+    Solved x ->
+      do
+        modifying #solved $ HashMap.insert l x
+        pure x
+    Unsolved r ->
+      do
+        modifying #stack ((r ++ [l]) ++)
+        empty
 
 -- TODO: What's the right way of doing this?
 unJust :: (Maybe b, a) -> Maybe a
@@ -197,75 +249,6 @@ unJust (Nothing, a) = Just a
 
 midPoint :: Coord -> Coord -> Coord
 midPoint c1 c2 = over both (`div` 2) $ plus c1 c2
-
-isAt :: Reference -> Bool
-isAt (At _) = True
-isAt _      = False
-
--- recallLocation :: (Monad m, Alternative m, MonadMemory Location a m) => Location -> m a
--- recallLocation l = recall l >>= maybe empty pure
-
--- solveReference ::
---   (Monad m, MonadMemory Location Coord m, MonadParsed m, Alternative m) =>
---   Location -> Reference -> m Coord
--- solveReference _ (At c)          = pure c
--- solveReference _ (From c1 l)      =
---   do
---     c2 <- solveLocation l
---     pure $ plus c1 c2
--- solveReference _ (Between l1 l2) =
---   do
---     c1 <- solveLocation l1
---     c2 <- solveLocation l2
---     pure $ over both (`div` 2) (plus c1 c2)
-
--- solveLocation ::
---   (Monad m,
---    MonadParsed m,
---    MonadMemory Location Coord m,
---    Alternative m) =>
---   Location -> m Coord
--- solveLocation l =
---   do
---     r <- reference l >>= maybe empty pure
---     c <- solveReference l r
---     remember l c
---     pure c
-
--- findLocation ::
---   (Monad m, Alternative m, MonadParsed m, MonadMemory Location Coord m) =>
---   Location -> m Coord
--- findLocation l =
---   recallLocation l <|> solveLocation l
-
--- runWithInstructions :: Monad m => AppT m a -> Parsed -> m (a, Memory)
--- runWithInstructions x p = runAppT x (makeLocations p) (HashMap.empty)
-
--- evalWithInstructions :: Monad m => AppT m a -> Parsed -> m a
--- evalWithInstructions x p = view _1 <$> runWithInstructions x p
-
--- showCoord :: Coord -> Text
--- showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
-
--- shovel :: Location
--- shovel = Location "SHOVEL"
-
--- giantX :: Location
--- giantX = Location "X"
-
--- solve1 :: Parsed -> Text
--- solve1 parsed =
---   let
---     maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ shovel) parsed
---   in
---     showCoord . fromJust $ maybeC
-
--- solve2 :: Parsed -> Text
--- solve2 parsed =
---   let
---     maybeC = runIdentity $ evalWithInstructions (runMaybeT . solveLocation $ giantX) parsed
---   in
---     showCoord . fromJust $ maybeC
 
 solve1 :: Parsed -> Text
 solve1 = const "no solution"
