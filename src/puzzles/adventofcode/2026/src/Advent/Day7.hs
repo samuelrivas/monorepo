@@ -47,6 +47,7 @@ import           Data.String               (IsString)
 import           Data.Text                 (intercalate)
 import           Fmt                       ((+|), (+||), (|+), (||+))
 import           GHC.Generics              (Generic)
+import           GHC.Stack                 (HasCallStack)
 import           System.IO.Advent          (getInput, getParsedInput)
 import           Text.Parsec               (anyChar, skipMany, upper)
 import           Text.Parsec.Parselib      (Parser, digitsAsNum, linesOf,
@@ -218,29 +219,34 @@ mergeCanSolve (Right c) _           = Right c
 mergeCanSolve _ (Right c)           = Right c
 mergeCanSolve (Left ls1) (Left ls2) = Left $ ls1 ++ ls2
 
-popNext :: MonadState AppState m => m (Maybe Location)
-popNext =
-  runMaybeT $ do
-  (h, t) <- MaybeT $ uses #stack uncons
-  assign #stack t
-  pure h
+unconsThrow :: HasCallStack => [a] -> (a, [a])
+unconsThrow = maybe (error "Can't uncons non empty list") id . uncons
 
--- Returns and memoises a solved location, or stacks the requirements
-processLocation ::
-  (MonadState AppState m, MonadReader Locations m) =>
-  Location -> m (Maybe Coord)
-processLocation l =
-  runMaybeT $ do
-  is <- MaybeT $ view (at l)
-  canSolves (HashSet.toList is) >>= \case
-    Solved x ->
-      do
-        modifying #solved $ HashMap.insert l x
-        pure x
-    Unsolved r ->
-      do
-        modifying #stack (r ++)
-        empty
+popNext :: MonadState AppState m => m Location
+popNext =
+  do
+    (h, t) <- uses #stack unconsThrow
+    assign #stack t
+    pure h
+
+isStackEmpty :: MonadState AppState m => m Bool
+isStackEmpty = uses #stack null
+
+getReferences :: MonadReader Locations m => Location -> m (HashSet Reference)
+getReferences l =
+  view (at l) >>= \case
+  Just rs -> pure rs
+  Nothing -> error $ "Cannot locate references for " +|| l ||+ ""
+
+-- Either solves and memoizes the head or substitutes it by its dependencies
+processHead :: (MonadState AppState m, MonadReader Locations m) => m ()
+processHead =
+  do
+    l <- popNext
+    rs <- getReferences l
+    canSolves (HashSet.toList rs) >>= \case
+      Solved x -> modifying #solved $ HashMap.insert l x
+      Unsolved r -> modifying #stack ((r ++ [l]) ++)
 
 -- Keeps processing until the stack is empty
 --
@@ -249,14 +255,11 @@ processLocation l =
 --
 -- a more generic implementation needs to remember which locations we have
 -- already visited
-runStack ::
-  (MonadState AppState m, MonadReader Locations m) => m (Maybe Coord)
+runStack :: (MonadState AppState m, MonadReader Locations m) => m ()
 runStack =
-  runMaybeT $ do
-  l <- MaybeT popNext
-  _ <- void $ processLocation l
-  MaybeT runStack
-
+  isStackEmpty >>= \case
+  True -> pure ()
+  False -> processHead >> runStack
 
 -- TODO: What's the right way of doing this?
 unJust :: (Maybe b, a) -> Maybe a
