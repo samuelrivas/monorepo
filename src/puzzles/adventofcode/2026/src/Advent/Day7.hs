@@ -113,6 +113,9 @@ runAppT app ls mem =
     s = runReaderT r ls
   in runStateT s mem
 
+evalAppT  :: Monad m => AppT m a -> Locations -> AppState -> m a
+evalAppT app ls mem = (view _1) <$> runAppT app ls mem
+
 initialState :: AppState
 initialState = AppState HashMap.empty []
 
@@ -238,6 +241,9 @@ getReferences l =
   Just rs -> pure rs
   Nothing -> error $ "Cannot locate references for " +|| l ||+ ""
 
+getLocation :: MonadState AppState m => Location -> m (Maybe Coord)
+getLocation l = use (#solved . at l)
+
 -- Either solves and memoizes the head or substitutes it by its dependencies
 processHead :: (MonadState AppState m, MonadReader Locations m) => m ()
 processHead =
@@ -269,8 +275,26 @@ unJust (Nothing, a) = Just a
 midPoint :: Coord -> Coord -> Coord
 midPoint c1 c2 = over both (`div` 2) $ plus c1 c2
 
+targetLocation :: Location
+targetLocation = "SHOVEL"
+
+stateWithTarget :: AppState
+stateWithTarget = set #stack [targetLocation] initialState
+
+showCoord :: Coord -> Text
+showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
+
 solve1 :: Parsed -> Text
-solve1 = const "no solution"
+solve1 p =
+  let
+    sol = runIdentity $
+      evalAppT
+      (runStack >> getLocation "SHOVEL")
+      (makeLocations p) (stateWithTarget)
+  in
+    case sol of
+      Just c  -> showCoord c
+      Nothing -> "no solution"
 
 solve2 :: Parsed -> Text
 solve2 = const "no solution"
