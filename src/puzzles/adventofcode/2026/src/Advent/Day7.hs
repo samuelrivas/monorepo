@@ -24,6 +24,7 @@ import           Perlude
 import           Control.Applicative       (Alternative, empty, (<|>))
 import           Control.Lens              (_1, assign, at, both, modifying,
                                             over, set, use, uses, view)
+import           Control.Monad             (unless)
 import           Control.Monad.MonadSearch (MonadSearch (..))
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
 import           Control.Monad.State       (StateT, runStateT)
@@ -32,7 +33,7 @@ import           Control.Monad.Trans.Class (MonadTrans, lift)
 import           Control.Monad.Trans.Maybe (MaybeT (..))
 import           Data.Advent               (Day (..))
 import           Data.Bidim                (Coord, plus)
-import           Data.Foldable             (fold)
+import           Data.Foldable             (fold, traverse_)
 import           Data.Functor              (void)
 import           Data.Functor.Identity     (runIdentity)
 import           Data.Hashable             (Hashable)
@@ -66,7 +67,12 @@ newtype Location = Location Text
 
 data Reference = At Coord |
   From Coord Location |
-  Between Location Location
+  Between Location Location |
+  RevBetween Location Location -- Inverse of between, this is a virtual
+                               -- reference inferred from Betweens. A having
+                               -- RevBetween B C as reference means that B is
+                               -- Between C A. That is you extend a line
+                               -- starting from B and passing through C
   deriving stock (Show, Eq, Generic)
 
 instance Hashable Reference
@@ -181,9 +187,15 @@ parseCoord =
 
 inferred :: Instruction -> [Instruction]
 inferred i =
+  let
+    l = view #location i
+  in
   case view #reference i of
-    From c l ->
-      [Instruction l (From (over both negate c) (view #location i))]
+    From c l' ->
+      [Instruction l' (From (negateCoord c) l)]
+    Between l1 l2 ->
+      [Instruction l2 (RevBetween l1 l),
+       Instruction l1 (RevBetween l2 l)]
     _ -> []
 
 addInferred :: [Instruction] -> [Instruction]
@@ -209,6 +221,12 @@ canSolve (Between l1 l2) =
     c2 <- use (#solved . at l2)
     let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
     pure $ maybe (Unsolved pending) Solved (midPoint <$> c1 <*> c2)
+canSolve (RevBetween l1 l2) =
+  do
+    c1 <- use (#solved . at l1)
+    c2 <- use (#solved . at l2)
+    let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
+    pure $ maybe (Unsolved pending) Solved (extendRight <$> c1 <*> c2)
 
 canSolves ::
   MonadState AppState m => [Reference] -> m (IsSolved [Location] Coord)
@@ -244,6 +262,12 @@ getReferences l =
 getLocation :: MonadState AppState m => Location -> m (Maybe Coord)
 getLocation l = use (#solved . at l)
 
+pushStack :: MonadState AppState m => Location -> m ()
+pushStack l =
+  do
+    st <- use #stack
+    unless (elem l st) $ modifying #stack (l:)
+
 -- Either solves and memoizes the head or substitutes it by its dependencies
 processHead :: (MonadState AppState m, MonadReader Locations m) => m ()
 processHead =
@@ -252,7 +276,7 @@ processHead =
     rs <- getReferences l
     canSolves (HashSet.toList rs) >>= \case
       Solved x -> modifying #solved $ HashMap.insert l x
-      Unsolved r -> modifying #stack ((r ++ [l]) ++)
+      Unsolved r -> traverse_ pushStack (l:r)
 
 -- Keeps processing until the stack is empty
 --
@@ -275,29 +299,42 @@ unJust (Nothing, a) = Just a
 midPoint :: Coord -> Coord -> Coord
 midPoint c1 c2 = over both (`div` 2) $ plus c1 c2
 
-targetLocation :: Location
-targetLocation = "SHOVEL"
+negateCoord :: Coord -> Coord
+negateCoord = over both negate
 
-stateWithTarget :: AppState
-stateWithTarget = set #stack [targetLocation] initialState
+extendRight :: Coord -> Coord -> Coord
+extendRight c1 c2 = c2 `plus` c2 `plus` (negateCoord c1)
+
+shovel :: Location
+shovel = "SHOVEL"
+
+giantX :: Location
+giantX = "X"
+
+stateWithTarget :: Location -> AppState
+stateWithTarget l = set #stack [l] initialState
 
 showCoord :: Coord -> Text
 showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
 
-solve1 :: Parsed -> Text
-solve1 p =
+solve :: Location -> Parsed -> Text
+solve target p =
   let
     sol = runIdentity $
       evalAppT
-      (runStack >> getLocation "SHOVEL")
-      (makeLocations p) (stateWithTarget)
+      (runStack >> getLocation target)
+      (makeLocations p) (stateWithTarget shovel)
   in
     case sol of
       Just c  -> showCoord c
       Nothing -> "no solution"
 
+solve1 :: Parsed -> Text
+solve1 = solve shovel
+
 solve2 :: Parsed -> Text
-solve2 = const "no solution"
+solve2 = solve giantX
+
 
 main :: IO ()
 main = do
@@ -306,6 +343,5 @@ main = do
   putStr "Solution 1: "
   putStrLn $ solve1 input
 
-  -- We are resetting the memory here, but is fast enough
   putStr "Solution 2: "
   putStrLn $ solve2 input
