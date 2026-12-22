@@ -24,7 +24,7 @@ import           Perlude
 import           Control.Applicative       (Alternative, empty, (<|>))
 import           Control.Lens              (_1, assign, at, both, modifying,
                                             over, set, use, uses, view)
-import           Control.Monad             (unless)
+import           Control.Monad             (unless, when)
 import           Control.Monad.MonadSearch (MonadSearch (..))
 import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
 import           Control.Monad.State       (StateT, runStateT)
@@ -262,6 +262,8 @@ getReferences l =
 getLocation :: MonadState AppState m => Location -> m (Maybe Coord)
 getLocation l = use (#solved . at l)
 
+-- This is obviously inefficient, but we don't really need a "seen" set to avoid
+-- traversing the stack for this problem
 pushStack :: MonadState AppState m => Location -> m ()
 pushStack l =
   do
@@ -272,11 +274,19 @@ pushStack l =
 processHead :: (MonadState AppState m, MonadReader Locations m) => m ()
 processHead =
   do
+    st <- use #stack
     l <- popNext
     rs <- getReferences l
     canSolves (HashSet.toList rs) >>= \case
       Solved x -> modifying #solved $ HashMap.insert l x
-      Unsolved r -> traverse_ pushStack (l:r)
+      Unsolved r ->
+        do
+          traverse_ pushStack (l:r)
+
+          -- This is a hack, but there are traps in the input and we are not
+          -- controlling for loops, so if we hit a trap, we just backtrack
+          stuck <- uses #stack (== st)
+          when stuck (void popNext)
 
 -- Keeps processing until the stack is empty
 --
@@ -323,7 +333,7 @@ solve target p =
     sol = runIdentity $
       evalAppT
       (runStack >> getLocation target)
-      (makeLocations p) (stateWithTarget shovel)
+      (makeLocations p) (stateWithTarget target)
   in
     case sol of
       Just c  -> showCoord c
@@ -345,3 +355,4 @@ main = do
 
   putStr "Solution 2: "
   putStrLn $ solve2 input
+    --
