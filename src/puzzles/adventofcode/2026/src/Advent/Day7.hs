@@ -21,39 +21,47 @@ module Advent.Day7 (
 
 import           Perlude
 
-import           Control.Applicative       (Alternative, empty, (<|>))
-import           Control.Lens              (_1, assign, at, both, modifying,
-                                            over, set, use, uses, view)
-import           Control.Monad             (unless, when)
-import           Control.Monad.MonadSearch (MonadSearch (..))
-import           Control.Monad.Reader      (MonadReader, ReaderT, runReaderT)
-import           Control.Monad.State       (StateT, runStateT)
-import           Control.Monad.State.Class (MonadState)
-import           Control.Monad.Trans.Class (MonadTrans, lift)
-import           Control.Monad.Trans.Maybe (MaybeT (..))
-import           Data.Advent               (Day (..))
-import           Data.Bidim                (Coord, plus)
-import           Data.Foldable             (fold, traverse_)
-import           Data.Functor              (void)
-import           Data.Functor.Identity     (runIdentity)
-import           Data.Hashable             (Hashable)
-import           Data.HashMap.Strict       (HashMap)
-import qualified Data.HashMap.Strict       as HashMap
-import           Data.HashSet              (HashSet)
-import qualified Data.HashSet              as HashSet
-import           Data.List                 (uncons)
-import           Data.List.NonEmpty        (NonEmpty)
-import           Data.Maybe                (catMaybes, fromJust)
-import           Data.String               (IsString)
-import           Data.Text                 (intercalate)
-import           Fmt                       ((+|), (+||), (|+), (||+))
-import           GHC.Generics              (Generic)
-import           GHC.Stack                 (HasCallStack)
-import           System.IO.Advent          (getInput, getParsedInput)
-import           Text.Parsec               (anyChar, skipMany, upper)
-import           Text.Parsec.Parselib      (Parser, digitsAsNum, linesOf,
-                                            literal, num, text, text1,
-                                            unsafeParseAll)
+import           Control.Applicative             (Alternative, empty, (<|>))
+import           Control.Lens                    (_1, _2, _Just, assign, at,
+                                                  both, modifying, over, set,
+                                                  use, uses, view)
+import           Control.Monad                   (unless, when)
+import           Control.Monad.MonadEmit         (runEmitIdentity,
+                                                  runEmitIdentityT)
+import           Control.Monad.MonadSearch       (MonadSearch)
+import           Control.Monad.MonadSearch.Astar (AstarConfig, mkConfig,
+                                                  searchAstarT)
+import           Control.Monad.Reader            (MonadReader, Reader, ReaderT,
+                                                  runReaderT)
+import           Control.Monad.State             (StateT, runStateT)
+import           Control.Monad.State.Class       (MonadState)
+import           Control.Monad.Trans.Class       (MonadTrans, lift)
+import           Control.Monad.Trans.Maybe       (MaybeT (..))
+import           Control.Monad.Trans.Reader      (runReader)
+import           Data.Advent                     (Day (..))
+import           Data.Bidim                      (Coord, plus)
+import           Data.Foldable                   (fold, traverse_)
+import           Data.Functor                    (void)
+import           Data.Functor.Identity           (runIdentity)
+import           Data.Hashable                   (Hashable)
+import           Data.HashMap.Strict             (HashMap)
+import qualified Data.HashMap.Strict             as HashMap
+import           Data.HashSet                    (HashSet)
+import qualified Data.HashSet                    as HashSet
+import           Data.List                       (uncons)
+import           Data.List.NonEmpty              (NonEmpty)
+import           Data.Maybe                      (catMaybes, fromJust)
+import           Data.Metrics                    (Metrics)
+import           Data.String                     (IsString)
+import           Data.Text                       (intercalate)
+import           Fmt                             ((+|), (+||), (|+), (||+))
+import           GHC.Generics                    (Generic)
+import           GHC.Stack                       (HasCallStack)
+import           System.IO.Advent                (getInput, getParsedInput)
+import           Text.Parsec                     (anyChar, skipMany, upper)
+import           Text.Parsec.Parselib            (Parser, digitsAsNum, linesOf,
+                                                  literal, num, text, text1,
+                                                  unsafeParseAll)
 
 data Instruction = Instruction {
   location  :: Location,
@@ -102,6 +110,15 @@ data AppState = AppState {
   }
   deriving stock (Show, Generic)
 
+data Node = Node {
+  path   :: [Location],
+  solved :: HashMap Location Coord,
+  cost   :: Int
+  }
+  deriving stock (Generic, Show, Eq)
+
+instance Hashable Node
+
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
 -- since we are dealing with elves, we can just believe that the world is pure
@@ -111,6 +128,12 @@ newtype AppT m a = AppT {
   }
   deriving stock (Generic)
   deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState AppState, Alternative)
+
+data SearchNode = SearchNode {
+  stack  :: [Instruction],
+  solved :: Locations
+  }
+  deriving stock (Generic, Eq, Show)
 
 runAppT :: Monad m => AppT m a -> Locations -> AppState -> m (a, AppState)
 runAppT app ls mem =
@@ -228,6 +251,32 @@ canSolve (RevBetween l1 l2) =
     let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
     pure $ maybe (Unsolved pending) Solved (extendRight <$> c1 <*> c2)
 
+canSolve' ::
+  Reference -> Reader (HashMap Location Coord) (IsSolved [Location] Coord)
+canSolve' (At c) = pure $ Solved c
+canSolve' (From c l) =
+  do
+    c' <- view (at l)
+    pure $ maybe (Unsolved [l]) Solved (plus c <$> c')
+canSolve' (Between l1 l2) =
+  do
+    c1 <- view (at l1)
+    c2 <- view (at l2)
+    let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
+    pure $ maybe (Unsolved pending) Solved (midPoint <$> c1 <*> c2)
+canSolve' (RevBetween l1 l2) =
+  do
+    c1 <- view (at l1)
+    c2 <- view (at l2)
+    let pending = catMaybes . fmap unJust $ [(c1, l1), (c2, l2)]
+    pure $ maybe (Unsolved pending) Solved (extendRight <$> c1 <*> c2)
+
+trySolve :: HashMap Location Coord -> Reference -> Maybe Coord
+trySolve _ (At c)      = pure c
+trySolve ls (From c l) = plus c <$> view (at l) ls
+trySolve ls (Between l1 l2) = midPoint <$>  view (at l1) ls <*> view (at l2) ls
+trySolve ls (RevBetween l1 l2) = extendRight <$> view (at l1) ls <*> view (at l2) ls
+
 canSolves ::
   MonadState AppState m => [Reference] -> m (IsSolved [Location] Coord)
 canSolves = fmap fold . traverse canSolve
@@ -327,17 +376,95 @@ stateWithTarget l = set #stack [l] initialState
 showCoord :: Coord -> Text
 showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
 
+astarConfig :: Locations -> AstarConfig Int Node (HashSet Node) Locations
+astarConfig = mkConfig heuristic cost explode isGoal rememberNode seenNode
+
+heuristic :: Node -> Reader Locations Int
+heuristic = pure . length . view #path
+
+cost :: Node -> Reader Locations Int
+cost = pure . view #cost
+
+isGoal :: Node -> Reader Locations Bool
+isGoal = pure . null . view #path
+
+rememberNode :: HashSet Node -> Node -> Reader Locations (HashSet Node)
+rememberNode n =  pure <$> flip HashSet.insert n
+
+explode :: Node -> Reader Locations [Node]
+explode n =
+  let
+    l = headThrow $ view #path n
+  in do
+    rs <- getReferences l
+    pure $ explodeReferences n rs
+
+explodeReferences :: Node -> HashSet Reference -> [Node]
+explodeReferences n = catMaybes . fmap (explodeMaybe n) . HashSet.toList
+
+
+-- TODO: Tidy this up
+explodeMaybe :: Node -> Reference -> Maybe Node
+explodeMaybe n r =
+  case flip runReader (view #solved n) (canSolve' r) of
+    Solved c ->
+      -- Pop the node and add the solved location
+      let
+        (h, t) = unconsThrow $ view #path n
+      in
+        Just $
+        set #path t $
+        over #solved (HashMap.insert h c) $
+        over #cost (+1) $
+        n
+    Unsolved ls ->
+      -- Push the pending nodes
+      let
+        ls' = filter (not . (`elem` (view #path n))) ls
+      in
+        if null ls' then Nothing
+        else
+          Just $
+          over #path (ls' ++) $
+          over #cost (+1) $
+          n
+
+seenNode :: (HashSet Node) -> Node -> Reader Locations Bool
+seenNode nodes node = pure $ HashSet.member node nodes
+
+initialNode :: Location -> Node
+initialNode target = Node [target] HashMap.empty 0
+
+headThrow :: HasCallStack => [a] -> a
+headThrow = view _1 . unconsThrow
+
+tailThrow :: HasCallStack => [a] -> [a]
+tailThrow = view _2 . unconsThrow
+
+-- solve :: Location -> Parsed -> Text
+-- solve target p =
+--   let
+--     sol = runIdentity $
+--       evalAppT
+--       (runStack >> getLocation target)
+--       (makeLocations p) (stateWithTarget target)
+--   in
+--     case sol of
+--       Just c  -> showCoord c
+--       Nothing -> "no solution"
+
 solve :: Location -> Parsed -> Text
 solve target p =
   let
-    sol = runIdentity $
-      evalAppT
-      (runStack >> getLocation target)
-      (makeLocations p) (stateWithTarget target)
+    (result, ()) =
+      runEmitIdentity @(Metrics Int Int) $
+      searchAstarT (astarConfig $ makeLocations p)
+      (initialNode target)
+      HashSet.empty
   in
-    case sol of
+    case result >>= view (#solved . at target) of
       Just c  -> showCoord c
-      Nothing -> "no solution"
+      Nothing -> "No solution"
 
 solve1 :: Parsed -> Text
 solve1 = solve shovel
@@ -355,4 +482,3 @@ main = do
 
   putStr "Solution 2: "
   putStrLn $ solve2 input
-    --
