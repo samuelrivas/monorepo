@@ -432,16 +432,30 @@ explode n =
     i = headThrow $ view #path n
     r = view #reference i
     l = view #location i
+    seen = view #seen n
+    solved = view #solved n
   in
     case flip runReader (view #solved n) (canSolve' r) of
       Solved c ->
         pure [newNodeSolved l c n]
       Unsolved pending ->
         let
-          pending' = filter (not . flip HashSet.member (view #seen n)) pending
+          pending' = filter (not . flip HashSet.member seen) pending
         in do
-          instructions <- HashSet.unions <$> traverse getInstructions pending'
+          instructions <- HashSet.filter (viable seen solved) . HashSet.unions <$> traverse getInstructions pending'
           pure $ newNodeInstruction <$> (HashSet.toList instructions) <*> [n]
+
+viable :: HashSet Location -> HashMap Location Coord -> Instruction -> Bool
+viable seen solved i =
+  let
+    unsolvable = HashSet.filter (not . flip HashMap.member solved) seen
+    viableLocation l = not . HashSet.member l $ unsolvable
+  in
+    case (view #reference i) of
+      At _             -> True
+      From _ l         -> viableLocation l
+      Between l1 l2    -> all viableLocation [l1, l2]
+      RevBetween l1 l2 -> all viableLocation [l1, l2]
 
 newNode :: (Node -> Node) -> Node -> Node
 newNode f n = over #cost (+1) $ f n
