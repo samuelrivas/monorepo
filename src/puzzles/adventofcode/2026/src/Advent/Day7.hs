@@ -24,8 +24,9 @@ import qualified Prelude
 
 import           Control.Applicative             (Alternative, empty, (<|>))
 import           Control.Lens                    (_1, _2, _Just, assign, at,
-                                                  both, modifying, over, set,
-                                                  use, uses, view)
+                                                  both, filtered, modifying,
+                                                  over, set, toListOf, use,
+                                                  uses, view)
 import           Control.Monad                   (unless, when)
 import           Control.Monad.MonadEmit         (runEmitIdentity,
                                                   runEmitIdentityT)
@@ -408,7 +409,13 @@ astarConfig :: Locations -> AstarConfig Int Node (HashSet NodeMemory) Locations
 astarConfig = mkConfig heuristic cost explode isGoal rememberNode seenNode
 
 heuristic :: Node -> Reader Locations Int
-heuristic = pure . length . view #path
+heuristic n =
+  let
+    unsolved :: Location -> Bool
+    unsolved l = undefined
+  in
+    pure . HashSet.size $
+    HashSet.filter (not . flip HashMap.member (view #solved n)) (view #seen n)
 
 cost :: Node -> Reader Locations Int
 cost = pure . view #cost
