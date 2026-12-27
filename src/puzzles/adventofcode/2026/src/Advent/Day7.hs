@@ -20,6 +20,7 @@ module Advent.Day7 (
   ) where
 
 import           Perlude
+import qualified Prelude
 
 import           Control.Applicative             (Alternative, empty, (<|>))
 import           Control.Lens                    (_1, _2, _Just, assign, at,
@@ -40,6 +41,7 @@ import           Control.Monad.Trans.Maybe       (MaybeT (..))
 import           Control.Monad.Trans.Reader      (runReader)
 import           Data.Advent                     (Day (..))
 import           Data.Bidim                      (Coord, plus)
+import           Data.Coerce                     (coerce)
 import           Data.Foldable                   (fold, traverse_)
 import           Data.Functor                    (void)
 import           Data.Functor.Identity           (runIdentity)
@@ -66,12 +68,18 @@ import           Text.Parsec.Parselib            (Parser, digitsAsNum, linesOf,
 data Instruction = Instruction {
   location  :: Location,
   reference :: Reference
-} deriving stock (Show, Generic, Eq)
+} deriving stock (Generic, Eq)
 
 instance Hashable Instruction
 
+instance Show Instruction where
+  show i = "" +|| (view #location i) ||+ ":" +|| (view #reference i) ||+ ""
+
 newtype Location = Location Text
-  deriving newtype (Show, Eq, Hashable, IsString)
+  deriving newtype (Eq, Hashable, IsString)
+
+instance Show Location where
+  show = unpack . coerce
 
 data Reference = At Coord |
   From Coord Location |
@@ -81,7 +89,13 @@ data Reference = At Coord |
                                -- RevBetween B C as reference means that B is
                                -- Between C A. That is you extend a line
                                -- starting from B and passing through C
-  deriving stock (Show, Eq, Generic)
+  deriving stock (Eq, Generic)
+
+instance Show Reference where
+  show (At c)             = Prelude.show c
+  show (Between l1 l2)    = "(" +|| l2 ||+ ",," +|| l1 ||+ ")"
+  show (RevBetween l1 l2) = "(" +|| l1 ||+ "," +|| l2 ||+ ",)"
+  show (From c l)         = "(" +|| c ||+ "-" +|| l ||+ ")"
 
 instance Hashable Reference
 
@@ -111,13 +125,23 @@ data AppState = AppState {
   deriving stock (Show, Generic)
 
 data Node = Node {
-  path   :: [Location],
+  path   :: [Instruction],
   solved :: HashMap Location Coord,
+  seen   :: HashSet Location,
   cost   :: Int
   }
   deriving stock (Generic, Show, Eq)
 
 instance Hashable Node
+
+data NodeMemory = NodeMemory {
+  path   :: [Instruction],
+  solved :: HashMap Location Coord,
+  seen   :: HashSet Location
+  }
+  deriving stock (Generic, Show, Eq)
+
+instance Hashable NodeMemory
 
 -- In a real world scenario we would define our app state independently of the
 -- app monad to support running it in IO for real and pure for testing, but
@@ -308,6 +332,10 @@ getReferences l =
   Just rs -> pure rs
   Nothing -> error $ "Cannot locate references for " +|| l ||+ ""
 
+getInstructions :: MonadReader Locations m => Location -> m (HashSet Instruction)
+getInstructions l = HashSet.map (Instruction l) <$> getReferences l
+
+
 getLocation :: MonadState AppState m => Location -> m (Maybe Coord)
 getLocation l = use (#solved . at l)
 
@@ -376,7 +404,7 @@ stateWithTarget l = set #stack [l] initialState
 showCoord :: Coord -> Text
 showCoord (x, y) = "" +|| x ||+ "," +|| y ||+ ""
 
-astarConfig :: Locations -> AstarConfig Int Node (HashSet Node) Locations
+astarConfig :: Locations -> AstarConfig Int Node (HashSet NodeMemory) Locations
 astarConfig = mkConfig heuristic cost explode isGoal rememberNode seenNode
 
 heuristic :: Node -> Reader Locations Int
@@ -388,52 +416,83 @@ cost = pure . view #cost
 isGoal :: Node -> Reader Locations Bool
 isGoal = pure . null . view #path
 
-rememberNode :: HashSet Node -> Node -> Reader Locations (HashSet Node)
-rememberNode n =  pure <$> flip HashSet.insert n
+rememberNode :: HashSet NodeMemory -> Node -> Reader Locations (HashSet NodeMemory)
+rememberNode ns n =  pure $ HashSet.insert (nodeToMemory n) ns
 
 explode :: Node -> Reader Locations [Node]
 explode n =
   let
-    l = headThrow $ view #path n
-  in do
-    rs <- getReferences l
-    pure $ explodeReferences n rs
+    i = headThrow $ view #path n
+    r = view #reference i
+    l = view #location i
+  in
+    case flip runReader (view #solved n) (canSolve' r) of
+      Solved c ->
+        pure [newNodeSolved l c n]
+      Unsolved pending ->
+        let
+          pending' = filter (not . flip HashSet.member (view #seen n)) pending
+        in do
+          instructions <- HashSet.unions <$> traverse getInstructions pending'
+          pure $ newNodeInstruction <$> (HashSet.toList instructions) <*> [n]
 
-explodeReferences :: Node -> HashSet Reference -> [Node]
-explodeReferences n = catMaybes . fmap (explodeMaybe n) . HashSet.toList
+newNode :: (Node -> Node) -> Node -> Node
+newNode f n = over #cost (+1) $ f n
+
+newNodeSolved :: Location -> Coord -> Node -> Node
+newNodeSolved l c =
+  newNode
+  (over #path tailThrow .
+   over #solved (HashMap.insert l c))
+
+newNodeInstruction :: Instruction -> Node -> Node
+newNodeInstruction i =
+  newNode
+  (over #seen (HashSet.insert (view #location i)) .
+   over #path (i:))
+
+
+-- explodeReferences :: Node -> HashSet Reference -> [Node]
+-- explodeReferences n = concat . fmap (explodeReference n) . HashSet.toList
 
 
 -- TODO: Tidy this up
-explodeMaybe :: Node -> Reference -> Maybe Node
-explodeMaybe n r =
-  case flip runReader (view #solved n) (canSolve' r) of
-    Solved c ->
-      -- Pop the node and add the solved location
-      let
-        (h, t) = unconsThrow $ view #path n
-      in
-        Just $
-        set #path t $
-        over #solved (HashMap.insert h c) $
-        over #cost (+1) $
-        n
-    Unsolved ls ->
-      -- Push the pending nodes
-      let
-        ls' = filter (not . (`elem` (view #path n))) ls
-      in
-        if null ls' then Nothing
-        else
-          Just $
-          over #path (ls' ++) $
-          over #cost (+1) $
-          n
+-- explodeReference :: Node -> Reference -> [Node]
+-- explodeReference n r =
+--   case flip runReader (view #solved n) (canSolve' r) of
+--     Solved c ->
+--       -- Pop the node and add the solved location
+--       let
+--         (h, t) = unconsThrow $ view #path n
+--       in
+--         [
+--         set #path t $
+--         over #solved (HashMap.insert h c) $
+--         over #cost (+1) $
+--         n
+--         ]
+--     Unsolved ls ->
+--       -- Push the pending nodes
+--       --
+--       -- We know that n won't be solvable after the first dependency is solved,
+--       -- but it will re-push the remaining dependencies once reached. We need to
+--       -- add a node per dependency instead of one for all to avoid getting stuck
+--       -- if we choose the an unsolvable order. The alternative would be to add a
+--       -- node per dependency order.
+--       let
+--         ls' = filter (not . (`elem` (view #path n))) ls
+--       in
+--         if null ls' then []
+--         else (\l -> over #path (l:) $ over #cost (+1) $ n) <$> ls'
 
-seenNode :: (HashSet Node) -> Node -> Reader Locations Bool
-seenNode nodes node = pure $ HashSet.member node nodes
+seenNode :: (HashSet NodeMemory) -> Node -> Reader Locations Bool
+seenNode nodes node = pure $ HashSet.member (nodeToMemory node) nodes
 
-initialNode :: Location -> Node
-initialNode target = Node [target] HashMap.empty 0
+nodeToMemory :: Node -> NodeMemory
+nodeToMemory n = NodeMemory (view #path n) (view #solved n) (view #seen n)
+
+initialNode :: Instruction -> Node
+initialNode i = Node [i] HashMap.empty (HashSet.singleton $ view #location i) 0
 
 headThrow :: HasCallStack => [a] -> a
 headThrow = view _1 . unconsThrow
@@ -453,13 +512,15 @@ tailThrow = view _2 . unconsThrow
 --       Just c  -> showCoord c
 --       Nothing -> "no solution"
 
+-- TODO solve how to unwrap MonadEmit
 solve :: Location -> Parsed -> Text
 solve target p =
   let
+    locations = makeLocations p
     (result, ()) =
       runEmitIdentity @(Metrics Int Int) $
-      searchAstarT (astarConfig $ makeLocations p)
-      (initialNode target)
+      searchAstarT (astarConfig locations)
+      (initialNode $ Instruction "SHOVEL" (Between "RJ" "TWQQB"))
       HashSet.empty
   in
     case result >>= view (#solved . at target) of
