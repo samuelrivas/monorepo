@@ -28,10 +28,11 @@ import           Control.Lens                    (_1, _2, _Just, assign, at,
                                                   over, set, toListOf, use,
                                                   uses, view)
 import           Control.Monad                   (unless, when)
-import           Control.Monad.MonadEmit         (runEmitIdentity,
+import           Control.Monad.MonadEmit         (MonadEmit, runEmitIdentity,
                                                   runEmitIdentityT)
-import           Control.Monad.MonadSearch       (MonadSearch)
-import           Control.Monad.MonadSearch.Astar (AstarConfig, mkConfig,
+import           Control.Monad.MonadSearch       (MonadSearch, step)
+import           Control.Monad.MonadSearch.Astar (AstarConfig, AstarT, mkConfig,
+                                                  peekBest, runInAstarT,
                                                   searchAstarT)
 import           Control.Monad.Reader            (MonadReader, Reader, ReaderT,
                                                   runReaderT)
@@ -126,19 +127,21 @@ data AppState = AppState {
   deriving stock (Show, Generic)
 
 data Node = Node {
-  path   :: [Instruction],
-  solved :: HashMap Location Coord,
-  seen   :: HashSet Location,
-  cost   :: Int
+  open    :: HashSet Location,
+  waiting :: HashSet Location,
+  path    :: [Instruction],
+  solved  :: HashMap Location Coord,
+  cost    :: Int,
+  goal    :: Bool
   }
   deriving stock (Generic, Show, Eq)
 
 instance Hashable Node
 
 data NodeMemory = NodeMemory {
-  path   :: [Instruction],
-  solved :: HashMap Location Coord,
-  seen   :: HashSet Location
+  open    :: HashSet Location,
+  waiting :: HashSet Location,
+  solved  :: HashMap Location Coord
   }
   deriving stock (Generic, Show, Eq)
 
@@ -153,12 +156,6 @@ newtype AppT m a = AppT {
   }
   deriving stock (Generic)
   deriving newtype (Functor, Applicative, Monad, MonadReader Locations, MonadState AppState, Alternative)
-
-data SearchNode = SearchNode {
-  stack  :: [Instruction],
-  solved :: Locations
-  }
-  deriving stock (Generic, Eq, Show)
 
 runAppT :: Monad m => AppT m a -> Locations -> AppState -> m (a, AppState)
 runAppT app ls mem =
@@ -409,111 +406,83 @@ astarConfig :: Locations -> AstarConfig Int Node (HashSet NodeMemory) Locations
 astarConfig = mkConfig heuristic cost explode isGoal rememberNode seenNode
 
 heuristic :: Node -> Reader Locations Int
-heuristic n =
-  let
-    unsolved :: Location -> Bool
-    unsolved l = undefined
-  in
-    pure . HashSet.size $
-    HashSet.filter (not . flip HashMap.member (view #solved n)) (view #seen n)
+heuristic = pure . HashSet.size . view #open
 
 cost :: Node -> Reader Locations Int
 cost = pure . view #cost
 
 isGoal :: Node -> Reader Locations Bool
-isGoal = pure . null . view #path
+isGoal = pure . view #goal
 
 rememberNode :: HashSet NodeMemory -> Node -> Reader Locations (HashSet NodeMemory)
 rememberNode ns n =  pure $ HashSet.insert (nodeToMemory n) ns
 
 explode :: Node -> Reader Locations [Node]
-explode n =
+explode n = maybe (pure []) (explodeLocation n) (takeElement . view #open $ n)
+
+takeElement :: HashSet a -> Maybe a
+takeElement = headMaybe . HashSet.toList
+
+headMaybe :: [a] -> Maybe a
+headMaybe (h:_) = Just h
+headMaybe []    = Nothing
+
+explodeLocation :: Node -> Location -> Reader Locations [Node]
+explodeLocation n l =
   let
-    i = headThrow $ view #path n
-    r = view #reference i
-    l = view #location i
-    seen = view #seen n
+    baseNode =
+      over #open (HashSet.delete l) .
+      over #cost (+1) .
+      over #waiting (HashSet.insert l) $
+      n
+  in
+    view (at l) >>= \case
+    Nothing -> pure []
+    Just refs -> pure $ explodeRef l baseNode <$> HashSet.toList refs
+
+explodeRef :: Location -> Node -> Reference -> Node
+explodeRef l n r =
+  let
+    baseNode = over #path (Instruction l r:) n
+  in
+    case r of
+      At c             ->
+        over #solved (HashMap.insert l c) .
+        set #goal (HashSet.null $ view #open n) $
+        baseNode
+      From c l1        -> insertOpen baseNode [l1]
+      Between l1 l2    -> insertOpen baseNode [l1, l2]
+      RevBetween l1 l2 -> insertOpen baseNode [l1, l2]
+
+insertOpen :: Node -> [Location] -> Node
+insertOpen n ls =
+  if all (viable n) ls
+  then over #open (HashSet.union $ HashSet.fromList ls) n
+  else set #open HashSet.empty n
+
+viable :: Node -> Location -> Bool
+viable n l =
+  let
+    waiting = view #waiting n
     solved = view #solved n
   in
-    case flip runReader (view #solved n) (canSolve' r) of
-      Solved c ->
-        pure [newNodeSolved l c n]
-      Unsolved pending ->
-        let
-          pending' = filter (not . flip HashSet.member seen) pending
-        in do
-          instructions <- HashSet.filter (viable seen solved) . HashSet.unions <$> traverse getInstructions pending'
-          pure $ newNodeInstruction <$> (HashSet.toList instructions) <*> [n]
-
-viable :: HashSet Location -> HashMap Location Coord -> Instruction -> Bool
-viable seen solved i =
-  let
-    unsolvable = HashSet.filter (not . flip HashMap.member solved) seen
-    viableLocation l = not . HashSet.member l $ unsolvable
-  in
-    case (view #reference i) of
-      At _             -> True
-      From _ l         -> viableLocation l
-      Between l1 l2    -> all viableLocation [l1, l2]
-      RevBetween l1 l2 -> all viableLocation [l1, l2]
-
-newNode :: (Node -> Node) -> Node -> Node
-newNode f n = over #cost (+1) $ f n
-
-newNodeSolved :: Location -> Coord -> Node -> Node
-newNodeSolved l c =
-  newNode
-  (over #path tailThrow .
-   over #solved (HashMap.insert l c))
-
-newNodeInstruction :: Instruction -> Node -> Node
-newNodeInstruction i =
-  newNode
-  (over #seen (HashSet.insert (view #location i)) .
-   over #path (i:))
-
-
--- explodeReferences :: Node -> HashSet Reference -> [Node]
--- explodeReferences n = concat . fmap (explodeReference n) . HashSet.toList
-
-
--- TODO: Tidy this up
--- explodeReference :: Node -> Reference -> [Node]
--- explodeReference n r =
---   case flip runReader (view #solved n) (canSolve' r) of
---     Solved c ->
---       -- Pop the node and add the solved location
---       let
---         (h, t) = unconsThrow $ view #path n
---       in
---         [
---         set #path t $
---         over #solved (HashMap.insert h c) $
---         over #cost (+1) $
---         n
---         ]
---     Unsolved ls ->
---       -- Push the pending nodes
---       --
---       -- We know that n won't be solvable after the first dependency is solved,
---       -- but it will re-push the remaining dependencies once reached. We need to
---       -- add a node per dependency instead of one for all to avoid getting stuck
---       -- if we choose the an unsolvable order. The alternative would be to add a
---       -- node per dependency order.
---       let
---         ls' = filter (not . (`elem` (view #path n))) ls
---       in
---         if null ls' then []
---         else (\l -> over #path (l:) $ over #cost (+1) $ n) <$> ls'
+    HashMap.member l solved || (not $ HashSet.member l waiting)
 
 seenNode :: (HashSet NodeMemory) -> Node -> Reader Locations Bool
 seenNode nodes node = pure $ HashSet.member (nodeToMemory node) nodes
 
 nodeToMemory :: Node -> NodeMemory
-nodeToMemory n = NodeMemory (view #path n) (view #solved n) (view #seen n)
+nodeToMemory n = NodeMemory (view #open n) (view #waiting n) (view #solved n)
 
-initialNode :: Instruction -> Node
-initialNode i = Node [i] HashMap.empty (HashSet.singleton $ view #location i) 0
+initialNode :: Location -> Node
+initialNode l =
+  Node
+  (HashSet.singleton l)
+  HashSet.empty
+  []
+  HashMap.empty
+  0
+  False
 
 headThrow :: HasCallStack => [a] -> a
 headThrow = view _1 . unconsThrow
@@ -541,12 +510,67 @@ solve target p =
     (result, ()) =
       runEmitIdentity @(Metrics Int Int) $
       searchAstarT (astarConfig locations)
-      (initialNode $ Instruction "SHOVEL" (Between "RJ" "TWQQB"))
+      (initialNode target)
       HashSet.empty
   in
-    case result >>= view (#solved . at target) of
-      Just c  -> showCoord c
+    case result of
+      Just n  -> show $ view #path n
       Nothing -> "No solution"
+
+debugSolve :: Location -> Parsed -> IO ()
+debugSolve target p =
+  let
+    locations = makeLocations p
+  in
+      void . runEmitIdentityT @(Metrics Int Int) $
+      runInAstarT (debugSteps locations)
+      (astarConfig locations)
+      (initialNode target)
+      HashSet.empty
+
+debugSteps ::
+  (MonadIO m, MonadEmit (Metrics Int Int) m) =>
+  Locations -> AstarT Int Node (HashSet NodeMemory) Locations () m ()
+debugSteps locations =
+  let
+    getHeuristic = flip runReader locations . heuristic
+    getExploded =  flip runReader locations . explode
+  in do
+    peekBest >>= \case
+      Nothing -> putStrLn "No more nodes"
+      Just node ->
+        do
+          let
+            exploded = getExploded node
+          status <- step
+          print status
+          putStrLn "=========================================="
+          putStrLn $ showDebugNode node
+          putStrLn $ "h:" +|| getHeuristic node ||+ ""
+          putStrLn $ "c:" +|| view #cost node ||+ ""
+          putStrLn ""
+          putStrLn "Explodes in:"
+          putStrLn   "---------"
+          traverse_ putStr . fmap (showExploded node) $ exploded
+          putStrLn "Press enter"
+          void getLine
+          debugSteps locations
+
+showDebugNode :: Node -> Text
+showDebugNode n =
+  unlines [
+  "path:" +|| view #path n ||+ "",
+  "open:" +|| view #open n ||+ "",
+  "solved:" +|| view #solved n ||+ ""
+  ]
+
+showExploded :: Node -> Node -> Text
+showExploded parent n =
+  unlines [
+  "path head:" +|| (headThrow $ view #path n) ||+ "",
+  "new open:" +|| HashSet.difference (view #open n) (view #open parent) ||+ "",
+  "---------"
+  ]
 
 solve1 :: Parsed -> Text
 solve1 = solve shovel
