@@ -518,21 +518,24 @@ solve target p =
       Nothing -> "No solution"
 
 debugSolve :: Location -> Parsed -> IO ()
-debugSolve target p =
+debugSolve target = debugSolveFrom (initialNode target)
+
+debugSolveFrom :: Node -> Parsed -> IO ()
+debugSolveFrom node p =
   let
     locations = makeLocations p
   in
       void . runEmitIdentityT @(Metrics Int Int) $
       runInAstarT (debugSteps locations)
       (astarConfig locations)
-      (initialNode target)
+      node
       HashSet.empty
 
 debugSteps ::
   (MonadIO m, MonadEmit (Metrics Int Int) m) =>
   Locations -> AstarT Int Node (HashSet NodeMemory) Locations () m ()
 debugSteps locations =
-  let
+ let
     getHeuristic = flip runReader locations . heuristic
     getExploded =  flip runReader locations . explode
   in do
