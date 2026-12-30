@@ -79,7 +79,7 @@ instance Show Instruction where
   show i = "" +|| (view #location i) ||+ ":" +|| (view #reference i) ||+ ""
 
 newtype Location = Location Text
-  deriving newtype (Eq, Hashable, IsString)
+  deriving newtype (Eq, Ord, Hashable, IsString)
 
 instance Show Location where
   show = unpack . coerce
@@ -229,6 +229,43 @@ parseCoord =
   num <* literal "," <*>
   num
 
+inferEquality :: Instruction -> Instruction -> [(Location, Location)]
+inferEquality i1 i2 | i1 == i2 = []
+inferEquality i1 i2 =
+  let
+    r1 = view #reference i1
+    r2 = view #reference i2
+  in
+    case (r1, r2) of
+      (Between l1 l2, Between l3 l4) ->
+        equalities (view #location i1, l1, l2) (view #location i2, l3, l4)
+      _ -> []
+
+-- TODO: there must be a better way of doing this
+equalities ::
+  (Location, Location, Location) ->
+  (Location, Location, Location) ->
+  [(Location, Location)]
+equalities (l1, l2, l3) (l1', l2', l3') =
+  if l1 == l1' && l2 == l2' then [(l3, l3')]
+  else if l1 == l1' && l2 == l3' then [(l3, l2')]
+  else if l1 == l1' && l2' == l3 then [( l3', l2)]
+
+  else if l2 == l2' && l3 == l3' then [(l1, l1')]
+  else if l2 == l3' && l3 == l2' then [( l1, l1')]
+
+  else []
+
+findEqualities :: [Instruction] -> Instruction -> [(Location, Location)]
+findEqualities is i = concatMap (inferEquality i) is
+
+allEqualities :: [Instruction] -> HashMap Location Location
+allEqualities is =
+  HashMap.fromList $ cannonicalize <$> concatMap (findEqualities is) is
+
+cannonicalize :: (Location, Location) -> (Location, Location)
+cannonicalize (a, b) = if a > b then (b, a) else (a, b)
+
 inferred :: Instruction -> [Instruction]
 inferred i =
   let
@@ -243,14 +280,31 @@ inferred i =
     _ -> []
 
 addInferred :: [Instruction] -> [Instruction]
-addInferred = concatMap (\i -> i : inferred i)
+addInferred is = concatMap (\i -> i : inferred i) is
 
 instructionToTuple :: Instruction -> (Location, HashSet Reference)
 instructionToTuple i = (view #location i, HashSet.singleton $ view #reference i)
 
 makeLocations :: Parsed -> Locations
-makeLocations =
-  HashMap.fromListWith HashSet.union . fmap instructionToTuple . addInferred
+makeLocations p =
+  let
+    p' = rewriteEqual p
+  in
+    HashMap.fromListWith HashSet.union . fmap instructionToTuple . addInferred $ p'
+
+rewriteEqual :: [Instruction] -> [Instruction]
+rewriteEqual is =
+  let
+    eqs = allEqualities is
+    rewrite l = maybe l id (view (at l) eqs)
+    f (From c l)         = From c (rewrite l)
+    f (Between l1 l2)    = Between (rewrite l1) (rewrite l2)
+    f (RevBetween l1 l2) = RevBetween (rewrite l1) (rewrite l2)
+    f r                  = r
+  in
+    over #location rewrite .
+    over #reference f
+    <$> is
 
 canSolve ::
   MonadState AppState m => Reference -> m (IsSolved [Location] Coord)
