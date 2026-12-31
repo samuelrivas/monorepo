@@ -16,6 +16,11 @@
 -- references, but it always gets stuck. A search based implementation grew
 -- quite complicated and still gets stuck. I suspect that this needs a generic
 -- equation solver, check Gaussian elimination if you want to re-take this one
+--
+-- The original part 1 solution was much faster, the time on the new one is
+-- dominated by the search of equivalent location comparing Between
+-- references. It has no effect on either part, part 1 were solvable without it
+-- and part 2 is still unsolvable with it.
 module Advent.Day7 (
   main,
   example,
