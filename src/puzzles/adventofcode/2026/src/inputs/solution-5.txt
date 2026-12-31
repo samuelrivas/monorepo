@@ -1,0 +1,2 @@
+Solution 1: 21013
+Solution 2: 39895704
