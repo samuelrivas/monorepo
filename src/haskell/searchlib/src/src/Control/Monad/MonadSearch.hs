@@ -64,9 +64,8 @@ checkNode node =
 pushNodes :: MonadSearch node m => [node] -> m ()
 pushNodes nodes = filterSeen nodes >>= mapM_ pushNode
 
--- Not necessary, but can save quite some memory
---
--- TODO evaluate the trade off between CPU and saved memory here
+-- Not necessary, but can save quite some memory and seen nodes will be
+-- discarded by checkNode anyway.
 filterSeen :: MonadSearch node m => [node] -> m [node]
 filterSeen = filterM (fmap not . seenNode)
 
