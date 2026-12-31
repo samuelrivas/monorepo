@@ -11,6 +11,11 @@
 {-# LANGUAGE ScopedTypeVariables   #-}
 {-# LANGUAGE TupleSections         #-}
 
+-- Part 1 can be solved recursively solving each reference. Part 2 is way more
+-- involved: I tried adding different direct inferences from the existing
+-- references, but it always gets stuck. A search based implementation grew
+-- quite complicated and still gets stuck. I suspect that this needs a generic
+-- equation solver, check Gaussian elimination if you want to re-take this one
 module Advent.Day7 (
   main,
   example,
@@ -249,10 +254,10 @@ equalities ::
 equalities (l1, l2, l3) (l1', l2', l3') =
   if l1 == l1' && l2 == l2' then [(l3, l3')]
   else if l1 == l1' && l2 == l3' then [(l3, l2')]
-  else if l1 == l1' && l2' == l3 then [( l3', l2)]
+  else if l1 == l1' && l2' == l3 then [(l3', l2)]
 
   else if l2 == l2' && l3 == l3' then [(l1, l1')]
-  else if l2 == l3' && l3 == l2' then [( l1, l1')]
+  else if l2 == l3' && l3 == l2' then [(l1, l1')]
 
   else []
 
