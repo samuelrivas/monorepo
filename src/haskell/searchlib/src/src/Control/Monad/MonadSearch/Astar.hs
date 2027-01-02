@@ -11,6 +11,7 @@
 {-# LANGUAGE OverloadedStrings          #-}
 {-# LANGUAGE UndecidableInstances       #-}
 
+-- | A* instance of 'MonadSearch'.
 module Control.Monad.MonadSearch.Astar (
   AstarConfig,
   AstarT,
@@ -42,6 +43,19 @@ import qualified Data.PriorityQueue.FingerTree           as PQueue
 
 import           Control.Monad.MonadSearch.AstarInternal
 
+-- | The 'AstarT' monad transformer.
+--
+-- [@n@] the 'Num' type.
+--
+-- [@node@] the 'MonadSearch' @node@ type.
+--
+-- [@nodeStore@] the type of the store used by
+-- 'Control.Monad.MonadSearch.rememberNode' and 'seenNode'.
+--
+-- [@pc@] the type of a constant context, provided to all custom search
+-- functions via 'Reader'
+--
+-- [@w@] arbitrary 'MonadWriter' output type.
 newtype AstarT n node nodeStore pc w m a = AstarT {
   unAstarT :: RWST (AstarConfig n node nodeStore pc) w (AstarContext n node nodeStore) m a
   } deriving newtype (Functor, Applicative, Monad, MonadWriter w,
@@ -70,17 +84,21 @@ instance
   explode  = astarExplodeNode
   markSeen = astarMarkSeen
 
+-- | Create the 'AstarConfig' value to use when running the 'AstarT' monad.
 mkConfig ::
-  (node -> Reader pc n) -> -- h
-  (node -> Reader pc n) -> -- c
-  (node -> Reader pc [node]) -> -- explode
-  (node -> Reader pc Bool) -> -- isGoal
-  (nodeStore -> node -> Reader pc nodeStore) -> -- rememberNode
-  (nodeStore -> node -> Reader pc Bool) -> -- seenNode
-  pc ->
+  (node -> Reader pc n) -> -- ^ Heuristic function.
+  (node -> Reader pc n) -> -- ^ Cost function.
+  (node -> Reader pc [node]) -> -- ^ 'explode' function.
+  (node -> Reader pc Bool) -> -- ^ 'goalNode' function.
+  (nodeStore -> node -> Reader pc nodeStore) -> -- ^ 'markSeen' function.
+  (nodeStore -> node -> Reader pc Bool) -> -- ^ 'seenNode' function.
+  pc -> -- ^ value to pass as 'Reader' value to all other configuration
+        -- functions.
   AstarConfig n node nodeStore pc
 mkConfig = AstarConfig
 
+-- | Run an 'AstarT' computation starting from a previous 'AstarContext'. Return
+-- the result, the new context and the writer value.
 runAstarT ::
   Monoid w
   => AstarT n node nodeStore pc w m a
@@ -89,6 +107,7 @@ runAstarT ::
   -> m (a, AstarContext n node nodeStore, w)
 runAstarT = runRWST . unAstarT
 
+-- | Run 'search' in an 'AstarT' monad.
 searchAstarT ::
   Num n =>
   Integral i =>
@@ -103,6 +122,9 @@ searchAstarT astarConfig initialNode initialStore  = do
   (nodeM, _, w) <- runInAstarT search astarConfig initialNode initialStore
   pure (nodeM, w)
 
+-- | Run an 'AstarT' computation and return the result, resulting private
+-- constext and writer. The resulting context can be used for a future
+-- computation using 'runAstarT'.
 runInAstarT ::
   Integral i => Num n => Ord n => Monoid w => Show node => Eq node
   => Hashable node
@@ -141,6 +163,8 @@ popBest =
       pure $ Just node
     Nothing -> pure Nothing
 
+-- | Return the node that would be processed in the next call to
+-- 'Control.Monad.MonadSearch.step'. This is useful mainly for debugging.
 peekBest ::
   Ord n => Show node => Eq node => Hashable node => Monad m => Monoid w =>
   AstarT n node nodeStore pc w m (Maybe node)
