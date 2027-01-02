@@ -22,6 +22,9 @@ data AstarContext n node nodeStore = AstarContext
     deriving stock (Show, Generic)
 
 -- FIXME wrap, at least, h and c so that they have different types
+
+-- | Opaque type. You can see the fields in the docs because of the 'Generic'
+-- instance, but they are not part of the API.
 data AstarConfig n node nodeStore pc = AstarConfig
     { h              :: node -> Reader pc n
     , c              :: node -> Reader pc n
